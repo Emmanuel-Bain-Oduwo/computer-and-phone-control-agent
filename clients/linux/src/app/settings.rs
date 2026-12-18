@@ -188,10 +188,9 @@ pub fn stt_prompt(wake_words: &[String]) -> String {
         .next()
         .map(|c| c.to_uppercase().chain(w).collect())
         .unwrap_or_default();
-    format!(
-        "{wake}, open Brave. {wake}, open Firefox. {wake}, open my email. {wake}, scroll down. \
-         {wake}, go to GitHub. {wake}, stop. Freefall."
-    )
+    // Only the names: example sentences here come back as what was "said"
+    // when the audio is unclear ("open your email" twelve times).
+    format!("{wake}. Brave.")
 }
 
 fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {

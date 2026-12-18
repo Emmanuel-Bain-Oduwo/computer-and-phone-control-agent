@@ -134,6 +134,9 @@ pub enum ConfirmPolicy {
     Approve,
     /// Ask the user (the client's confirmer); no answer is a no.
     Ask,
+    /// Do not answer now: the user answers later (by voice through the brain,
+    /// or [`crate::Client::answer_confirm`]). Never blocks the session.
+    Defer,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

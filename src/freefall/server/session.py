@@ -23,7 +23,7 @@ from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
-from ..audio.wake import addressed
+from ..audio.wake import addressed, looks_hallucinated, yes_no
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
@@ -681,6 +681,17 @@ class Session:
                 await self.stop()
                 return
             if hands_free:
+                if looks_hallucinated(text):
+                    return  # unclear audio: speech-to-text repeated itself
+                # A spoken answer to "Should I ...? Say yes or no."
+                pending = getattr(self, "pending_confirm", None)
+                if pending is not None:
+                    spoken = addressed(text, self.cfg.wake_words, True) or text
+                    answer = yes_no(spoken)
+                    if answer is not None:
+                        await self.emit("live.transcript", role="user", text=text[:300], final=True)
+                        self.resolve(pending, answer)
+                        return
                 follow_up = time.monotonic() < getattr(self, "follow_up_until", 0.0)
                 request = addressed(text, self.cfg.wake_words, follow_up)
                 # What was heard, so the user sees it (the overlay's "You: ...").

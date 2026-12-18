@@ -33,3 +33,20 @@ def test_speech_to_text_slips_on_the_name_still_wake_it():
     assert addressed("Jervis open Brave") == "open Brave"
     assert addressed("Service, open Brave") is None, "two letters off is another word"
     assert addressed("Javis") == "", "one letter missing"
+
+
+def test_spoken_yes_and_no():
+    from freefall.audio.wake import yes_no
+
+    assert yes_no("Yes.") is True and yes_no("yeah go ahead") is True and yes_no("Do it") is True
+    assert yes_no("No.") is False and yes_no("no, don't") is False and yes_no("Don't do that") is False
+    assert yes_no("open Brave") is None and yes_no("") is None
+    assert yes_no("I think there is no reason to open this file now really") is None
+
+
+def test_repeated_sentences_are_dropped_as_hallucinations():
+    from freefall.audio.wake import looks_hallucinated
+
+    assert looks_hallucinated("Jarvis, open your email. " * 12)
+    assert not looks_hallucinated("Jarvis, open Brave. Then go to GitHub.")
+    assert not looks_hallucinated("open Brave")

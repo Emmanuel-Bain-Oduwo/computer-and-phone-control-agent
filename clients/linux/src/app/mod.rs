@@ -25,7 +25,7 @@ use freefall_client_core::memory::{self, MemoryStore};
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::transport::WsTransport;
 use freefall_client_core::ui::UiEvent;
-use freefall_client_core::{Client, ClientConfig, brain, disclosure, owner, runner};
+use freefall_client_core::{Client, ClientConfig, brain, disclosure, owner};
 
 use settings::Settings;
 
@@ -45,6 +45,8 @@ pub enum Cmd {
     Stop,
     /// Memory cleared in the tray.
     ClearMemory,
+    /// The user's typed answer to a confirmation ("yes" / "no").
+    Confirm(bool),
     Quit,
 }
 
@@ -158,6 +160,8 @@ fn spawn_terminal(tx: Sender<Cmd>) {
                     ":live off" => Cmd::Live(false),
                     ":talk" => Cmd::TalkStart,
                     ":done" => Cmd::TalkEnd,
+                    "y" | "yes" => Cmd::Confirm(true),
+                    "n" | "no" => Cmd::Confirm(false),
                     _ => Cmd::Request(line),
                 };
                 let quit = matches!(cmd, Cmd::Quit);
@@ -204,11 +208,12 @@ fn session_loop(
             name: name.clone(),
         };
     }
-    cfg.confirm = freefall_client_core::safety::ConfirmPolicy::Ask;
+    // Never block on a confirmation: Freefall asks out loud and the user says
+    // yes or no (the brain hears it), or types yes / no here.
+    cfg.confirm = freefall_client_core::safety::ConfirmPolicy::Defer;
     let t = WsTransport::connect(url, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, real.backends);
     c.set_user_monitor(crate::user_monitor(monitor));
-    c.set_confirmer(Box::new(runner::ask_confirm_in_terminal));
     // Tasks the user started become memory (the Mac app's MemoryPolicy:
     // origin "user", when the task becomes active).
     let (remember, task_rx) = mpsc::channel::<String>();
@@ -311,7 +316,9 @@ fn session_loop(
                                 vad::Step::Continue(chunk) => utterance.push(chunk),
                                 vad::Step::Discard => utterance.clear(),
                                 vad::Step::End => {
-                                    // Only now does any audio leave the app.
+                                    // Only now does any audio leave the app,
+                                    // boosted when the microphone is quiet.
+                                    vad::normalize(&mut utterance);
                                     for chunk in utterance.drain(..) {
                                         c.send_audio(&chunk)?;
                                     }
@@ -358,6 +365,11 @@ fn session_loop(
                             mic = None;
                         }
                         c.release_input();
+                    }
+                    Cmd::Confirm(yes) => {
+                        if !c.answer_confirm(yes)? {
+                            c.send_request(if yes { "yes" } else { "no" }, false)?;
+                        }
                     }
                     Cmd::ClearMemory => {
                         if let Some(m) = store.as_mut() {

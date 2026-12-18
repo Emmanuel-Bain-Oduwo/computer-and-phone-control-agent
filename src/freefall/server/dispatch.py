@@ -177,7 +177,19 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        approved = await s.request(
+        # Hands-free: ask out loud; the user's "yes" or "no" answers it
+        # (session.listen), as well as the app's own reply.
+        s.pending_confirm = key
+        await s.emit("say", text=f"May I {describe_command(cmd)}? Say yes or no.")
+        try:
+            approved = await self._request_confirm(s, key, what)
+        finally:
+            s.pending_confirm = None
+        await s.label("Working")
+        return approved is True
+
+    async def _request_confirm(self, s, key, what):
+        return await s.request(
             key,
             "confirm.request",
             60,
@@ -186,8 +198,6 @@ class WireGate(SafetyGate):
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
-        await s.label("Working")
-        return approved is True
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)

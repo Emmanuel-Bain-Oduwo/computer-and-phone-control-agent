@@ -83,3 +83,31 @@ def _after(raw: str, k: int) -> str:
 def _before(raw: str, k: int) -> str:
     spans = list(_WORD.finditer(raw))
     return raw[: spans[k].start()].strip(" ,.!?;:-")
+
+
+_YES = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "allow", "confirm", "correct", "go", "do"}
+_NO = {"no", "nope", "don't", "dont", "cancel", "deny", "never", "wait"}
+
+
+def yes_no(text: str) -> bool | None:
+    """A spoken answer to "Should I ...? Say yes or no": True, False, or None
+    when it is neither ("yes, go ahead", "no, don't" count; a sentence that
+    only contains "no" somewhere does not)."""
+    words = _words(text)
+    if not words or len(words) > 6:
+        return None
+    if words[0] in _NO or "don't" in words or "dont" in words:
+        return False
+    if words[0] in _YES or words[:2] in (["go", "ahead"], ["do", "it"]):
+        return True
+    return None
+
+
+def looks_hallucinated(text: str) -> bool:
+    """Speech-to-text on unclear audio repeats one sentence over and over
+    ("open your email. open your email. ..."): not something a person said."""
+    sentences = [s.strip().lower() for s in re.split(r"[.!?]+", text) if s.strip()]
+    if len(sentences) < 3:
+        return False
+    most = max(sentences.count(s) for s in set(sentences))
+    return most >= 3 and most * 2 >= len(sentences)

@@ -160,6 +160,8 @@ pub struct Client<T: Transport> {
     ui: Option<UiSink>,
     /// Sequence of the microphone's media frames.
     audio_seq: u32,
+    /// The confirmation waiting for the user (ConfirmPolicy::Defer).
+    pending_confirm: Option<String>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -194,6 +196,7 @@ impl<T: Transport> Client<T> {
             confirmer: None,
             ui: None,
             audio_seq: 0,
+            pending_confirm: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -360,6 +363,22 @@ impl<T: Transport> Client<T> {
             None => json!({}),
         };
         self.send(ev::INPUT_AUDIO_END, &data)
+    }
+
+    /// The user's answer to the confirmation waiting (ConfirmPolicy::Defer).
+    /// False when none is waiting.
+    pub fn answer_confirm(&mut self, approved: bool) -> Result<bool, String> {
+        let Some(confirm_id) = self.pending_confirm.take() else {
+            return Ok(false);
+        };
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id,
+                approved: approved && !self.stopped,
+            },
+        )?;
+        Ok(true)
     }
 
     /// One utterance from the hands-free (always-on) microphone has ended:
@@ -581,6 +600,11 @@ impl<T: Transport> Client<T> {
                         ConfirmPolicy::Deny => false,
                         // The user answers; no one to ask is a no.
                         ConfirmPolicy::Ask => self.confirmer.as_mut().is_some_and(|ask| ask(r)),
+                        ConfirmPolicy::Defer => {
+                            self.pending_confirm = Some(r.confirm_id.clone());
+                            self.log.push(format!("confirm pending: {}", r.summary));
+                            return Ok(());
+                        }
                     };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(

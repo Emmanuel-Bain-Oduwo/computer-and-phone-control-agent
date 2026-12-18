@@ -129,6 +129,32 @@ impl Vad {
     }
 }
 
+/// Boost a quiet utterance so speech-to-text hears it: scale every chunk so
+/// the loudest sample reaches about -3 dBFS, at most 8x (a mic set to 24%).
+pub fn normalize(chunks: &mut [Vec<u8>]) {
+    let peak = chunks
+        .iter()
+        .flat_map(|c| {
+            c.chunks_exact(2)
+                .map(|b| (i16::from_le_bytes([b[0], b[1]]) as i32).unsigned_abs())
+        })
+        .max()
+        .unwrap_or(0);
+    if peak == 0 {
+        return;
+    }
+    let gain = (23_000.0 / peak as f32).min(8.0);
+    if gain <= 1.05 {
+        return;
+    }
+    for c in chunks.iter_mut() {
+        for b in c.chunks_exact_mut(2) {
+            let v = (i16::from_le_bytes([b[0], b[1]]) as f32 * gain).clamp(-32768.0, 32767.0) as i16;
+            b.copy_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +207,16 @@ mod tests {
             }
         }
         assert_eq!(last, Step::Discard);
+    }
+
+    #[test]
+    fn quiet_speech_is_boosted_loud_speech_is_left_alone() {
+        let mut quiet = vec![tone(1000)];
+        normalize(&mut quiet);
+        assert_eq!(level(&quiet[0]), 8000.0, "at most 8x");
+        let mut loud = vec![tone(25_000)];
+        normalize(&mut loud);
+        assert_eq!(level(&loud[0]), 25_000.0);
     }
 
     #[test]
