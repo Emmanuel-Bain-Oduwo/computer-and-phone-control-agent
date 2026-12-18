@@ -1,3 +1,40 @@
+# computer-and-phone-control-agent
+
+An opensource agent that can operate your computer and phone by you just talking and chilling, optimized for Linux, Android, iOS and Windows.
+
+## About this repository
+
+This is a fork of [Freefall](https://github.com/walidboulanouar/freefall), the open-source, MIT-licensed voice and
+screen agent that works with any model, extended to give Linux and Windows what the Mac app has. The original
+LICENSE and copyright are kept in [LICENSE](LICENSE).
+
+What this fork adds (details and status per feature in [docs/linux-windows-parity.md](docs/linux-windows-parity.md)):
+
+- **`freefall-app` for Linux**: one session for the app's whole life, the brain started for you, **push to talk**
+  (hold Ctrl+Space), **Live mode** (Ctrl+Shift+Space, always listening, the agent speaks back), spoken replies,
+  a click-through **on-screen companion** (state, reply bubble, where it will click, confirmations, drawings),
+  a **tray icon**, and `freefall-app setup` with API keys kept in the desktop keyring (KDE Wallet, GNOME Keyring).
+- **Any brain model**: OVHcloud AI Endpoints (DeepSeek V4.1 Flash), Claude, OpenRouter, Gemini, DeepSeek, or a
+  local Ollama model; speech to text on the same provider where it has one.
+- **Memory across sessions**: the Mac app's `~/.freefall/memory.json` (recent tasks and stated preferences), sent
+  to the model at the start of each session.
+- **Drive mode on Linux** (your real mouse and keyboard, in any app) behind a one-time typed consent;
+  **`open` apps, folders and links** on Linux and Windows; confirmations before sending, deleting, paying or
+  entering passwords.
+- **Windows**: opening apps and spoken replies (compile-checked; not yet run on a Windows PC). The Windows desktop
+  app (tray, overlay, microphone) and Android/iOS are still to come.
+
+Quick start on Linux:
+
+    sudo apt install libpipewire-0.3-dev clang
+    cd clients && cargo build --release -p freefall-linux --features pipewire
+    ./target/release/freefall-app setup
+    ./target/release/freefall-app
+
+---
+
+The original Freefall README follows.
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">
