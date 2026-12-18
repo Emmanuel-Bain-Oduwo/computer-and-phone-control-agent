@@ -264,13 +264,11 @@ impl Transport for WsTransport {
                 // write: flush now, or a quiet client (a still screen, nothing
                 // to send) misses the brain's keepalive and is disconnected
                 // ("keepalive ping timeout").
-                Ok(Message::Ping(_)) => {
-                    match self.ws.flush() {
-                        Ok(()) => continue,
-                        Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => continue,
-                        Err(e) => return Err(e.to_string()),
-                    }
-                }
+                Ok(Message::Ping(_)) => match self.ws.flush() {
+                    Ok(()) => continue,
+                    Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => continue,
+                    Err(e) => return Err(e.to_string()),
+                },
                 Ok(_) => continue, // pong, raw frames
                 // Only the pipe says WouldBlock (nothing buffered yet); a timeout
                 // from the socket itself is an error, not "nothing arrived".
@@ -451,7 +449,10 @@ mod tests {
             ws.send(Message::Ping(b"alive?".to_vec().into())).unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
             let got = loop {
-                assert!(std::time::Instant::now() < deadline, "no pong while the client stayed quiet");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no pong while the client stayed quiet"
+                );
                 match ws.read().unwrap() {
                     Message::Pong(p) => break p.to_vec(),
                     _ => continue,

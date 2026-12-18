@@ -51,12 +51,17 @@ pub fn step_text(line: &str) -> Option<String> {
     let quoted = || rest.trim_matches('"').to_string();
     let cap = |s: &str| {
         let mut c = s.chars();
-        c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+        c.next()
+            .map(|f| f.to_uppercase().chain(c).collect::<String>())
+            .unwrap_or_default()
     };
     Some(match verb.to_lowercase().as_str() {
         "open" => format!("Opened {}", quoted()),
         "type" if rest.starts_with('#') => {
-            let text = rest.split_once(char::is_whitespace).map(|(_, t)| t.trim().trim_matches('"')).unwrap_or("");
+            let text = rest
+                .split_once(char::is_whitespace)
+                .map(|(_, t)| t.trim().trim_matches('"'))
+                .unwrap_or("");
             format!("Typed \"{text}\"")
         }
         "type" => format!("Typed \"{}\"", quoted()),

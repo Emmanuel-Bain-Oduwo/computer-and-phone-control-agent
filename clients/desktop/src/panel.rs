@@ -29,6 +29,8 @@ pub struct Panel {
     pub show: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Set when the app quits: close for real.
     pub quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Background needs one app to work in (Linux, Windows): off without one.
+    pub background_ok: bool,
 }
 
 impl Panel {
@@ -41,6 +43,7 @@ impl Panel {
             shortcut: shortcut.into(),
             show: Default::default(),
             quit: Default::default(),
+            background_ok: true,
         }
     }
 
@@ -72,7 +75,11 @@ pub fn drop_icon(p: &egui::Painter, c: Pos2, r: f32, fill: Color32) {
         fill,
         Stroke::NONE,
     ));
-    p.circle_filled(Pos2::new(c.x - r * 0.3, c.y - r * 0.3), r * 0.28, Color32::from_white_alpha(90));
+    p.circle_filled(
+        Pos2::new(c.x - r * 0.3, c.y - r * 0.3),
+        r * 0.28,
+        Color32::from_white_alpha(90),
+    );
 }
 
 /// A gear: a ring with eight teeth.
@@ -80,7 +87,10 @@ fn gear(p: &egui::Painter, c: Pos2, color: Color32) {
     for i in 0..8 {
         let a = i as f32 * std::f32::consts::TAU / 8.0;
         let (sin, cos) = a.sin_cos();
-        p.line_segment([c + Vec2::new(cos, sin) * 6.0, c + Vec2::new(cos, sin) * 10.0], Stroke::new(3.0, color));
+        p.line_segment(
+            [c + Vec2::new(cos, sin) * 6.0, c + Vec2::new(cos, sin) * 10.0],
+            Stroke::new(3.0, color),
+        );
     }
     p.circle_stroke(c, 6.5, Stroke::new(2.2, color));
     p.circle_filled(c, 2.5, color);
@@ -128,8 +138,16 @@ impl eframe::App for Panel {
         }
         ctx.request_repaint_after(Duration::from_millis(250));
         let dark = ctx.theme() == egui::Theme::Dark;
-        let card = if dark { Color32::from_rgb(0x2A, 0x2A, 0x2E) } else { Color32::from_rgb(0xF2, 0xF2, 0xF4) };
-        let muted = if dark { Color32::from_gray(150) } else { Color32::from_gray(110) };
+        let card = if dark {
+            Color32::from_rgb(0x2A, 0x2A, 0x2E)
+        } else {
+            Color32::from_rgb(0xF2, 0xF2, 0xF4)
+        };
+        let muted = if dark {
+            Color32::from_gray(150)
+        } else {
+            Color32::from_gray(110)
+        };
 
         egui::Frame::new().inner_margin(16.0).show(root, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 10.0);
@@ -144,67 +162,114 @@ impl eframe::App for Panel {
                     if gresp.on_hover_text("Settings").clicked() {
                         self.send(Action::OpenSettings);
                     }
-                    let status = if self.model.live { format!("{} · Live", self.model.status) } else { self.model.status.clone() };
+                    let live_text = RichText::new("Live").size(14.0);
+                    let live_text = if self.model.live {
+                        live_text.color(Color32::WHITE).strong()
+                    } else {
+                        live_text.color(muted)
+                    };
+                    let live_btn = egui::Button::new(live_text)
+                        .fill(if self.model.live { ORANGE } else { Color32::TRANSPARENT })
+                        .corner_radius(CornerRadius::same(10));
+                    if ui
+                        .add(live_btn)
+                        .on_hover_text("Live: it hears and watches all the time, like Skydive (billed per minute)")
+                        .clicked()
+                    {
+                        self.model.live = !self.model.live;
+                        self.send(Action::Live(self.model.live));
+                    }
+                    let status = self.model.status.clone();
                     ui.label(RichText::new(status.as_str()).size(16.0));
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 5.0, status_color(&self.model.status));
+                    ui.painter()
+                        .circle_filled(r.center(), 5.0, status_color(&self.model.status));
                 });
             });
 
             // Ask row: microphone, field, shortcut chip.
-            egui::Frame::new().fill(card).corner_radius(CornerRadius::same(14)).inner_margin(10.0).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
-                    let p = ui.painter();
-                    if self.model.talking {
-                        p.circle_filled(rect.center(), 21.0, ORANGE);
-                    }
-                    p.circle_stroke(rect.center(), 20.0, Stroke::new(2.5, ORANGE));
-                    let mic = if self.model.talking { Color32::WHITE } else { ORANGE };
-                    let c = rect.center();
-                    p.rect_filled(egui::Rect::from_center_size(c - Vec2::new(0.0, 3.0), Vec2::new(8.0, 14.0)), 4.0, mic);
-                    p.line_segment([Pos2::new(c.x, c.y + 7.0), Pos2::new(c.x, c.y + 11.0)], Stroke::new(2.0, mic));
-                    if resp.on_hover_text("Talk").clicked() {
-                        self.model.talking = !self.model.talking;
-                        self.send(Action::Talk(self.model.talking));
-                    }
-                    let field = egui::TextEdit::singleline(&mut self.ask)
-                        .hint_text(RichText::new("Ask Freefall to do something").size(17.0))
-                        .font(FontId::proportional(17.0))
-                        .frame(egui::Frame::NONE)
-                        .desired_width(ui.available_width() - 80.0);
-                    let r = ui.add(field);
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.ask.trim().is_empty() {
-                        self.send(Action::Ask(self.ask.trim().to_string()));
-                        self.ask.clear();
-                    }
-                    egui::Frame::new()
-                        .fill(if dark { Color32::from_gray(60) } else { Color32::WHITE })
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Vec2::new(8.0, 4.0))
-                        .show(ui, |ui| ui.label(RichText::new(self.shortcut.as_str()).size(15.0)));
+            egui::Frame::new()
+                .fill(card)
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(10.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
+                        let p = ui.painter();
+                        if self.model.talking {
+                            p.circle_filled(rect.center(), 21.0, ORANGE);
+                        }
+                        p.circle_stroke(rect.center(), 20.0, Stroke::new(2.5, ORANGE));
+                        let mic = if self.model.talking { Color32::WHITE } else { ORANGE };
+                        let c = rect.center();
+                        p.rect_filled(
+                            egui::Rect::from_center_size(c - Vec2::new(0.0, 3.0), Vec2::new(8.0, 14.0)),
+                            4.0,
+                            mic,
+                        );
+                        p.line_segment(
+                            [Pos2::new(c.x, c.y + 7.0), Pos2::new(c.x, c.y + 11.0)],
+                            Stroke::new(2.0, mic),
+                        );
+                        if resp.on_hover_text("Talk").clicked() {
+                            self.model.talking = !self.model.talking;
+                            self.send(Action::Talk(self.model.talking));
+                        }
+                        let field = egui::TextEdit::singleline(&mut self.ask)
+                            .hint_text(RichText::new("Ask Freefall to do something").size(17.0))
+                            .font(FontId::proportional(17.0))
+                            .frame(egui::Frame::NONE)
+                            .desired_width(ui.available_width() - 80.0);
+                        let r = ui.add(field);
+                        if r.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && !self.ask.trim().is_empty()
+                        {
+                            self.send(Action::Ask(self.ask.trim().to_string()));
+                            self.ask.clear();
+                        }
+                        egui::Frame::new()
+                            .fill(if dark { Color32::from_gray(60) } else { Color32::WHITE })
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Vec2::new(8.0, 4.0))
+                            .show(ui, |ui| ui.label(RichText::new(self.shortcut.as_str()).size(15.0)));
+                    });
                 });
-            });
 
             // Mode switch.
-            egui::Frame::new().fill(card).corner_radius(CornerRadius::same(12)).inner_margin(4.0).show(ui, |ui| {
-                ui.columns(3, |cols| {
-                    for (col, mode) in cols.iter_mut().zip(PanelMode::ALL) {
-                        let selected = self.model.mode == mode;
-                        let text = RichText::new(mode.label()).size(16.0);
-                        let text = if selected { text.strong() } else { text.color(muted) };
-                        let button = egui::Button::new(text)
-                            .wrap_mode(egui::TextWrapMode::Extend)
-                            .fill(if selected { if dark { Color32::from_gray(70) } else { Color32::WHITE } } else { Color32::TRANSPARENT })
-                            .corner_radius(CornerRadius::same(9))
-                            .min_size(Vec2::new((col.available_width() - 4.0).max(40.0), 34.0));
-                        if col.add(button).clicked() && !selected {
-                            self.model.mode = mode;
-                            self.send(Action::SetMode(mode));
+            egui::Frame::new()
+                .fill(card)
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(4.0)
+                .show(ui, |ui| {
+                    ui.columns(3, |cols| {
+                        for (col, mode) in cols.iter_mut().zip(PanelMode::ALL) {
+                            let selected = self.model.mode == mode;
+                            let text = RichText::new(mode.label()).size(16.0);
+                            let text = if selected { text.strong() } else { text.color(muted) };
+                            let button = egui::Button::new(text)
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .fill(if selected {
+                                    if dark { Color32::from_gray(70) } else { Color32::WHITE }
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .corner_radius(CornerRadius::same(9))
+                                .min_size(Vec2::new((col.available_width() - 4.0).max(40.0), 34.0));
+                            let enabled = mode != PanelMode::Background || self.background_ok;
+                        let r = col.add_enabled(enabled, button);
+                        let r = if enabled {
+                            r
+                        } else {
+                            r.on_disabled_hover_text("Background works inside one app: choose it in Settings")
+                        };
+                        if r.clicked() && !selected {
+                                self.model.mode = mode;
+                                self.send(Action::SetMode(mode));
+                            }
                         }
-                    }
+                    });
                 });
-            });
             ui.label(RichText::new(self.model.mode.explain()).size(14.0).color(muted));
             ui.separator();
 
@@ -221,80 +286,96 @@ impl eframe::App for Panel {
                 Some(task) => {
                     let mut stop = false;
                     let mut answer: Option<bool> = None;
-                    egui::Frame::new().fill(card).corner_radius(CornerRadius::same(14)).inner_margin(14.0).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(task.title.as_str()).size(18.0).strong());
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if task.ended.is_none() {
-                                    let b = egui::Button::new(RichText::new("    Stop").color(RED).size(15.0))
-                                        .corner_radius(CornerRadius::same(10));
-                                    let r = ui.add(b);
-                                    let sq = egui::Rect::from_center_size(
-                                        Pos2::new(r.rect.left() + 14.0, r.rect.center().y),
-                                        Vec2::splat(9.0),
-                                    );
-                                    ui.painter().rect_filled(sq, 2.0, RED);
-                                    if r.clicked() {
-                                        stop = true;
-                                    }
-                                }
-                                ui.label(RichText::new(clock(task.elapsed(now))).monospace().size(15.0));
-                            });
-                        });
-                        for step in &task.steps {
+                    egui::Frame::new()
+                        .fill(card)
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(14.0)
+                        .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                                let p = ui.painter();
-                                match step.state {
-                                    StepState::Done => {
-                                        p.circle_filled(r.center(), 10.0, ORANGE.gamma_multiply(0.18));
-                                        tick(p, r.center(), ORANGE);
-                                    }
-                                    StepState::Failed => cross(p, r.center(), RED),
-                                    StepState::Waiting(_) => {
-                                        p.circle_stroke(r.center(), 9.0, Stroke::new(2.5, AMBER));
-                                    }
-                                    StepState::Next => {
-                                        p.circle_stroke(r.center(), 9.0, Stroke::new(1.5, muted));
-                                    }
-                                }
-                                let text = RichText::new(step.text.as_str()).size(16.0);
-                                let text = if matches!(step.state, StepState::Waiting(_)) { text.strong() } else { text };
-                                ui.label(text);
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match step.state {
-                                    StepState::Waiting(until) => {
-                                        let left = until.saturating_duration_since(now).as_secs();
-                                        ui.label(RichText::new(format!("in {left} s")).monospace().color(AMBER).size(15.0));
-                                    }
-                                    _ => {
-                                        if let Some(t) = step.took {
-                                            ui.label(RichText::new(secs(t)).monospace().color(muted).size(15.0));
+                                ui.label(RichText::new(task.title.as_str()).size(18.0).strong());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if task.ended.is_none() {
+                                        let b = egui::Button::new(RichText::new("    Stop").color(RED).size(15.0))
+                                            .corner_radius(CornerRadius::same(10));
+                                        let r = ui.add(b);
+                                        let sq = egui::Rect::from_center_size(
+                                            Pos2::new(r.rect.left() + 14.0, r.rect.center().y),
+                                            Vec2::splat(9.0),
+                                        );
+                                        ui.painter().rect_filled(sq, 2.0, RED);
+                                        if r.clicked() {
+                                            stop = true;
                                         }
                                     }
+                                    ui.label(RichText::new(clock(task.elapsed(now))).monospace().size(15.0));
                                 });
                             });
-                            if matches!(step.state, StepState::Waiting(_)) {
+                            for step in &task.steps {
                                 ui.horizontal(|ui| {
-                                    ui.add_space(30.0);
-                                    if ui.add(egui::Button::new("Cancel").corner_radius(CornerRadius::same(10))).clicked() {
-                                        answer = Some(false);
+                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                                    let p = ui.painter();
+                                    match step.state {
+                                        StepState::Done => {
+                                            p.circle_filled(r.center(), 10.0, ORANGE.gamma_multiply(0.18));
+                                            tick(p, r.center(), ORANGE);
+                                        }
+                                        StepState::Failed => cross(p, r.center(), RED),
+                                        StepState::Waiting(_) => {
+                                            p.circle_stroke(r.center(), 9.0, Stroke::new(2.5, AMBER));
+                                        }
+                                        StepState::Next => {
+                                            p.circle_stroke(r.center(), 9.0, Stroke::new(1.5, muted));
+                                        }
                                     }
-                                    let now_b = egui::Button::new(RichText::new("Now").color(ORANGE).strong())
-                                        .corner_radius(CornerRadius::same(10));
-                                    if ui.add(now_b).clicked() {
-                                        answer = Some(true);
-                                    }
-                                    ui.label(RichText::new("or say yes / no").size(13.0).color(muted));
+                                    let text = RichText::new(step.text.as_str()).size(16.0);
+                                    let text = if matches!(step.state, StepState::Waiting(_)) {
+                                        text.strong()
+                                    } else {
+                                        text
+                                    };
+                                    ui.label(text);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| match step.state {
+                                        StepState::Waiting(until) => {
+                                            let left = until.saturating_duration_since(now).as_secs();
+                                            ui.label(
+                                                RichText::new(format!("in {left} s"))
+                                                    .monospace()
+                                                    .color(AMBER)
+                                                    .size(15.0),
+                                            );
+                                        }
+                                        _ => {
+                                            if let Some(t) = step.took {
+                                                ui.label(RichText::new(secs(t)).monospace().color(muted).size(15.0));
+                                            }
+                                        }
+                                    });
+                                });
+                                if matches!(step.state, StepState::Waiting(_)) {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(30.0);
+                                        if ui
+                                            .add(egui::Button::new("Cancel").corner_radius(CornerRadius::same(10)))
+                                            .clicked()
+                                        {
+                                            answer = Some(false);
+                                        }
+                                        let now_b = egui::Button::new(RichText::new("Now").color(ORANGE).strong())
+                                            .corner_radius(CornerRadius::same(10));
+                                        if ui.add(now_b).clicked() {
+                                            answer = Some(true);
+                                        }
+                                        ui.label(RichText::new("or say yes / no").size(13.0).color(muted));
+                                    });
+                                }
+                            }
+                            if task.steps.is_empty() && task.ended.is_none() {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(RichText::new("Looking at your screen…").color(muted));
                                 });
                             }
-                        }
-                        if task.steps.is_empty() && task.ended.is_none() {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(RichText::new("Looking at your screen…").color(muted));
-                            });
-                        }
-                    });
+                        });
                     if stop {
                         self.send(Action::Stop);
                     }
@@ -306,9 +387,13 @@ impl eframe::App for Panel {
 
             // The last reply, as the companion's bubble shows it.
             if let Some(reply) = &self.model.reply {
-                egui::Frame::new().fill(card).corner_radius(CornerRadius::same(12)).inner_margin(10.0).show(ui, |ui| {
-                    ui.label(RichText::new(reply.as_str()).size(15.0));
-                });
+                egui::Frame::new()
+                    .fill(card)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(10.0)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(reply.as_str()).size(15.0));
+                    });
             }
             if let Some(err) = &self.model.error {
                 ui.label(RichText::new(err.as_str()).color(RED).size(14.0));
@@ -361,7 +446,11 @@ pub fn icon() -> egui::IconData {
             }
         }
     }
-    egui::IconData { rgba, width: n as u32, height: n as u32 }
+    egui::IconData {
+        rgba,
+        width: n as u32,
+        height: n as u32,
+    }
 }
 
 pub fn run(panel: Panel, title: &str) -> Result<(), String> {

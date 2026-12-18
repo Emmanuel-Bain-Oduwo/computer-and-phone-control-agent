@@ -56,6 +56,8 @@ pub enum Cmd {
 /// replies is on), the agent's Live voice through the voice player.
 struct AppSpeaker {
     replies: Option<Box<dyn Speaker>>,
+    /// Live mode is on: the realtime model speaks, so replies stay silent here.
+    live: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Speak every reply, not only questions and short ones.
     speak_all: bool,
     voice: audio::VoicePlayer,
@@ -72,6 +74,9 @@ pub fn worth_saying(text: &str) -> bool {
 
 impl Speaker for AppSpeaker {
     fn say(&mut self, text: &str) {
+        if self.live.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         if let Some(r) = self.replies.as_mut()
             && (self.speak_all || worth_saying(text))
         {
@@ -101,6 +106,16 @@ pub fn main(args: Vec<String>) -> i32 {
     if let Err(e) = settings::apply_args(&mut s, &args) {
         eprintln!("{e}\n{}", settings::USAGE);
         return 2;
+    }
+    if let Some(i) = args.iter().position(|a| a == "key") {
+        let env = args.get(i + 1).map(String::as_str).unwrap_or("OPENAI_API_KEY");
+        return match settings::save_key(env) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
     }
     if args.iter().any(|a| a == "install") {
         let autostart = !args.iter().any(|a| a == "--no-autostart");
@@ -188,7 +203,15 @@ fn run(s: Settings) -> Result<(), String> {
         .spawn(move || {
             let mut s = session_s;
             let result = loop {
-                match session_loop(&s, &url, owner_token.clone(), session_tx.clone(), &rx, ui_tx.clone(), fans.clone()) {
+                match session_loop(
+                    &s,
+                    &url,
+                    owner_token.clone(),
+                    session_tx.clone(),
+                    &rx,
+                    ui_tx.clone(),
+                    fans.clone(),
+                ) {
                     Ok(End::Mode(mode)) => {
                         s.mode = mode;
                         if let Err(e) = s.save() {
@@ -199,7 +222,10 @@ fn run(s: Settings) -> Result<(), String> {
                     Ok(End::Quit) => break Ok(()),
                     Err(e) => {
                         for f in &errors {
-                            let _ = f.send(UiEvent::Error { code: "session".into(), message: e.clone() });
+                            let _ = f.send(UiEvent::Error {
+                                code: "session".into(),
+                                message: e.clone(),
+                            });
                         }
                         break Err(e);
                     }
@@ -228,6 +254,7 @@ fn run(s: Settings) -> Result<(), String> {
                         PanelMode::Drive => Mode::Drive,
                     }),
                     Action::Stop => Cmd::Stop,
+                    Action::Live(on) => Cmd::Live(on),
                     Action::Confirm(yes) => Cmd::Confirm(yes),
                     Action::OpenSettings => {
                         tray::open_setup();
@@ -249,6 +276,7 @@ fn run(s: Settings) -> Result<(), String> {
             "Ctrl+Space",
         );
         panel.quit = quit.clone();
+        panel.background_ok = s.private_app.is_some();
         tray::set_show_flag(panel.show.clone());
         if let Err(e) = freefall_desktop::panel::run(panel, "Freefall") {
             eprintln!("no panel window ({e}); Freefall keeps running from the tray and terminal");
@@ -315,9 +343,11 @@ fn session_loop(
     fans: Vec<Sender<UiEvent>>,
 ) -> Result<End, String> {
     let mode = s.mode;
+    let live_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut real = crate::real_backends(mode, s.private_app.as_deref())?;
     real.backends.speaker = Box::new(AppSpeaker {
         replies: s.speak_replies.then(crate::speech::speaker),
+        live: live_flag.clone(),
         speak_all: s.speak_all,
         voice: audio::VoicePlayer::default(),
     });
@@ -412,6 +442,11 @@ fn session_loop(
     } else {
         None
     };
+    // Live on start: the realtime model hears and watches from the first
+    // moment, as Skydive does (no wake word: it tells when it is meant).
+    if s.live_on_start {
+        let _ = tx.send(Cmd::Live(true));
+    }
     let mut vad = vad::Vad::default();
     let mut utterance: Vec<Vec<u8>> = Vec::new();
     let mut talking = false;
@@ -472,6 +507,7 @@ fn session_loop(
                     }
                     Cmd::Live(on) if on != live => {
                         live = on;
+                        live_flag.store(on, std::sync::atomic::Ordering::SeqCst);
                         vad.reset();
                         utterance.clear();
                         if on {

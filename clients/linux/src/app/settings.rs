@@ -17,7 +17,7 @@ use freefall_client_core::protocol::Mode;
 use super::Cmd;
 
 pub const USAGE: &str = "usage: freefall-app [setup | install [--no-autostart]] [--mode drive|background|guide|dry-run] [--private APP] \
-[--brain URL] [--no-overlay] [--no-speak] [--no-memory] [--push-to-talk] [--wake jarvis,computer]";
+[--brain URL] [--no-overlay] [--no-speak] [--no-memory] [--push-to-talk] [--wake jarvis,computer] [--live] | key OPENAI_API_KEY";
 
 /// The talk shortcut (hold to speak) and the Live toggle, as the Mac's ⌃Space.
 pub const TALK_ID: &str = "freefall-talk";
@@ -27,6 +27,17 @@ pub const LIVE_TRIGGER: &str = "CTRL+SHIFT+space";
 /// After "Jarvis" wakes it, the conversation stays open this long after the
 /// last request or reply: follow-ups need no wake word.
 pub const CONVERSATION_S: f64 = 180.0;
+/// Live mode on OpenAI's realtime model: the mini one is several times cheaper.
+pub const OPENAI_LIVE: &str = "openai-realtime:gpt-realtime-2.1-mini";
+/// The keys Freefall can keep in the keyring (`freefall-app key NAME`).
+pub const KEY_VARIABLES: [&str; 6] = [
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "OVH_AI_ENDPOINTS_ACCESS_TOKEN",
+];
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default)]
@@ -55,6 +66,9 @@ pub struct Settings {
     pub live_provider: Option<String>,
     /// Live mode speaks back.
     pub live_speak: bool,
+    /// Start in Live mode (the realtime model hears and watches continuously,
+    /// like Skydive) instead of wake-word listening.
+    pub live_on_start: bool,
     /// Hands-free: the microphone stays on and Freefall acts when called by
     /// a wake word. Off: hold the talk shortcut instead.
     pub hands_free: bool,
@@ -83,6 +97,7 @@ impl Default for Settings {
             stt: String::new(),
             live_provider: None,
             live_speak: true,
+            live_on_start: false,
             hands_free: true,
             wake_words: vec![
                 "jarvis".into(),
@@ -157,6 +172,9 @@ impl Settings {
         if self.provider.starts_with("openai-compatible:") {
             out += "reasoning_effort = \"none\"\n";
         }
+        if let Some(live) = &self.live_provider {
+            out += &format!("live_provider = {}\n", q(live));
+        }
         if self.provider.starts_with("chatgpt:") {
             // The planner runs through the Codex CLI on the ChatGPT plan: the
             // lightest reasoning is the fastest for clicking.
@@ -199,12 +217,31 @@ impl Settings {
             env: Vec::new(),
             log: Some(dir().join("brain.log")),
         };
-        if !self.key_env.is_empty() && std::env::var_os(&self.key_env).is_none() {
-            match super::secrets::Keyring::connect().and_then(|k| k.get(&self.key_env)) {
-                Ok(Some(key)) => launch.env.push((self.key_env.clone(), key)),
-                Ok(None) => eprintln!("no key saved for {}: run freefall-app setup", self.key_env),
-                Err(err) => eprintln!("{err}"),
+        // Every key saved in the keyring goes to the brain: the planner's,
+        // speech to text's and Live mode's may be different companies.
+        let keyring = super::secrets::Keyring::connect();
+        let mut wanted: Vec<&str> = KEY_VARIABLES.to_vec();
+        if !self.key_env.is_empty() && !wanted.contains(&self.key_env.as_str()) {
+            wanted.push(&self.key_env);
+        }
+        match &keyring {
+            Ok(k) => {
+                for env in wanted {
+                    if std::env::var_os(env).is_some() {
+                        continue;
+                    }
+                    if let Ok(Some(key)) = k.get(env) {
+                        launch.env.push((env.to_string(), key));
+                    }
+                }
             }
+            Err(err) => eprintln!("{err}"),
+        }
+        if !self.key_env.is_empty()
+            && !launch.env.iter().any(|(k, _)| k == &self.key_env)
+            && std::env::var_os(&self.key_env).is_none()
+        {
+            eprintln!("no key saved for {}: run freefall-app setup", self.key_env);
         }
         launch
     }
@@ -257,6 +294,15 @@ pub fn apply_args(settings: &mut Settings, args: &[String]) -> Result<(), String
         let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
         match a.as_str() {
             "setup" | "install" | "--no-autostart" => {}
+            "key" => {
+                let _ = value()?;
+            }
+            "--live" => {
+                s.live_on_start = true;
+                if s.live_provider.is_none() {
+                    s.live_provider = Some(OPENAI_LIVE.into());
+                }
+            }
             "--mode" => {
                 s.mode = Mode::parse(&value()?).ok_or("mode is drive, background, guide or dry-run")?;
             }
@@ -373,7 +419,12 @@ pub fn setup(s: &mut Settings) -> Result<(), String> {
     s.stt = stt.into();
     if provider.starts_with("chatgpt:") {
         let signed_in = codex_path()
-            .and_then(|codex| std::process::Command::new(codex).args(["login", "status"]).output().ok())
+            .and_then(|codex| {
+                std::process::Command::new(codex)
+                    .args(["login", "status"])
+                    .output()
+                    .ok()
+            })
             .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("Logged in"));
         if signed_in {
             eprintln!("Codex is signed in with your ChatGPT account.");
@@ -420,7 +471,10 @@ pub fn setup(s: &mut Settings) -> Result<(), String> {
     s.save()?;
     let autostart = yes("Add Freefall to your app menu and start it when you log in?", true)?;
     match install_desktop(autostart) {
-        Ok(_) => eprintln!("Freefall is in your app menu{}.", if autostart { " and starts at login" } else { "" }),
+        Ok(_) => eprintln!(
+            "Freefall is in your app menu{}.",
+            if autostart { " and starts at login" } else { "" }
+        ),
         Err(e) => eprintln!("could not add the app menu entry: {e}"),
     }
     eprintln!(
@@ -443,9 +497,17 @@ pub const ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 pub fn install_desktop(autostart: bool) -> Result<Vec<PathBuf>, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("no HOME")?;
     let exe = home.join(".local/bin/freefall-app");
-    let exe = if exe.exists() { exe } else { std::env::current_exe().map_err(|e| e.to_string())? };
-    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+    let exe = if exe.exists() {
+        exe
+    } else {
+        std::env::current_exe().map_err(|e| e.to_string())?
+    };
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"));
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
     let icon = data.join("icons/hicolor/scalable/apps/freefall.svg");
     let entry = data.join("applications/freefall.desktop");
     let text = format!(
@@ -476,7 +538,10 @@ pub fn install_desktop(autostart: bool) -> Result<Vec<PathBuf>, String> {
         if !refresh[1].is_empty() {
             c.arg(refresh[1]);
         }
-        let _ = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        let _ = c
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     }
     Ok(written)
 }
@@ -504,6 +569,20 @@ pub fn codex_path() -> Option<PathBuf> {
         dirs.extend(std::env::split_paths(&path));
     }
     dirs.into_iter().map(|d| d.join("codex")).find(|p| p.is_file())
+}
+
+/// Save a key in the keyring: `freefall-app key OPENAI_API_KEY`. Typed hidden.
+pub fn save_key(env: &str) -> Result<(), String> {
+    if !KEY_VARIABLES.contains(&env) {
+        return Err(format!("unknown key {env}; known: {}", KEY_VARIABLES.join(", ")));
+    }
+    let key = rpassword_like(&format!("Paste your {env} (hidden) and press Enter: "))?;
+    if key.is_empty() {
+        return Err("nothing was pasted; the key was not changed".into());
+    }
+    super::secrets::Keyring::connect()?.set(env, &key)?;
+    eprintln!("Saved {env} in your keyring. It goes only to the brain Freefall starts.");
+    Ok(())
 }
 
 /// Read a line without echo (stty), for keys.

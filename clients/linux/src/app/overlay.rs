@@ -75,7 +75,10 @@ impl Flight {
         let t = (now.saturating_duration_since(self.started).as_secs_f64() / FLIGHT.as_secs_f64()).min(1.0);
         let e = 1.0 - (1.0 - t).powi(3);
         (
-            (self.from.0 + (self.to.0 - self.from.0) * e, self.from.1 + (self.to.1 - self.from.1) * e),
+            (
+                self.from.0 + (self.to.0 - self.from.0) * e,
+                self.from.1 + (self.to.1 - self.from.1) * e,
+            ),
             t,
         )
     }
@@ -122,7 +125,11 @@ impl Scene {
             }
             UiEvent::Target { x, y, label } => {
                 let from = self.flight.as_ref().map(|f| f.at(now).0).unwrap_or((x, y));
-                self.flight = Some(Flight { from, to: (x, y), started: now });
+                self.flight = Some(Flight {
+                    from,
+                    to: (x, y),
+                    started: now,
+                });
                 self.target = Some((x, y, label, now + Duration::from_secs(TARGET_SECS)));
             }
             UiEvent::Ink(ink) if ink.shape == "clear" => self.inks.clear(),
@@ -337,8 +344,14 @@ impl Canvas {
     }
 
     pub fn fill_triangle(&mut self, a: (f64, f64), b: (f64, f64), c: (f64, f64), argb: u32) {
-        let (minx, maxx) = (a.0.min(b.0).min(c.0).floor() as i32, a.0.max(b.0).max(c.0).ceil() as i32);
-        let (miny, maxy) = (a.1.min(b.1).min(c.1).floor() as i32, a.1.max(b.1).max(c.1).ceil() as i32);
+        let (minx, maxx) = (
+            a.0.min(b.0).min(c.0).floor() as i32,
+            a.0.max(b.0).max(c.0).ceil() as i32,
+        );
+        let (miny, maxy) = (
+            a.1.min(b.1).min(c.1).floor() as i32,
+            a.1.max(b.1).max(c.1).ceil() as i32,
+        );
         let edge = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
         let area = edge(a, b, c);
         if area.abs() < 1e-9 {
@@ -476,7 +489,10 @@ fn draw(c: &mut Canvas, s: &Scene, font: Option<&FontVec>, origin: (i32, i32)) {
     // in the colour and mark of its state, with its label beside it.
     let state = s.label.as_ref().map(|(l, _, _)| l.as_str());
     let now = Instant::now();
-    let resting = (c.w as f64 - 160.0 + origin.0 as f64, c.h as f64 - 260.0 + origin.1 as f64);
+    let resting = (
+        c.w as f64 - 160.0 + origin.0 as f64,
+        c.h as f64 - 260.0 + origin.1 as f64,
+    );
     let shown = state.is_some() || s.target.is_some();
     if shown {
         let ((gx, gy), progress) = match &s.flight {
@@ -492,10 +508,19 @@ fn draw(c: &mut Canvas, s: &Scene, font: Option<&FontVec>, origin: (i32, i32)) {
             for i in 1..=10 {
                 let t = i as f64 / 10.0;
                 let a = (30.0 + 150.0 * t) as u32;
-                c.disc(fx + (x - fx) * t, fy + (y - fy) * t, 1.5 + 2.5 * t, (a << 24) | (ORANGE & 0x00ff_ffff));
+                c.disc(
+                    fx + (x - fx) * t,
+                    fy + (y - fy) * t,
+                    1.5 + 2.5 * t,
+                    (a << 24) | (ORANGE & 0x00ff_ffff),
+                );
             }
         }
-        let pulse = (now.saturating_duration_since(*START.get_or_init(Instant::now)).as_secs_f64() * 4.0).sin();
+        let pulse = (now
+            .saturating_duration_since(*START.get_or_init(Instant::now))
+            .as_secs_f64()
+            * 4.0)
+            .sin();
         let color = match state {
             Some("Paused") | Some("Waiting") | Some("Waiting for you") => AMBER,
             Some("Error") => PINK,
@@ -504,10 +529,20 @@ fn draw(c: &mut Canvas, s: &Scene, font: Option<&FontVec>, origin: (i32, i32)) {
         if state == Some("Listening") {
             for k in 0..2u32 {
                 let r = 20.0 + (pulse * 0.5 + 0.5) * 6.0 + k as f64 * 8.0;
-                c.ring(x + 13.0, y + 13.0, r, 2.5, ((120 - k * 50) << 24) | (ORANGE & 0x00ff_ffff));
+                c.ring(
+                    x + 13.0,
+                    y + 13.0,
+                    r,
+                    2.5,
+                    ((120 - k * 50) << 24) | (ORANGE & 0x00ff_ffff),
+                );
             }
         }
-        let alpha = if state == Some("Thinking") { 0.7 + 0.3 * pulse } else { 1.0 };
+        let alpha = if state == Some("Thinking") {
+            0.7 + 0.3 * pulse
+        } else {
+            1.0
+        };
         drop(c, x, y, color, alpha);
         match state {
             Some("Paused") | Some("Waiting") | Some("Waiting for you") => {
@@ -526,7 +561,11 @@ fn draw(c: &mut Canvas, s: &Scene, font: Option<&FontVec>, origin: (i32, i32)) {
         }
         // Its label: what it is about to touch, or its state.
         if let Some(f) = font {
-            let text = s.target.as_ref().and_then(|t| t.2.clone()).or_else(|| state.map(str::to_string));
+            let text = s
+                .target
+                .as_ref()
+                .and_then(|t| t.2.clone())
+                .or_else(|| state.map(str::to_string));
             if let Some(text) = text {
                 let tw = text_width(f, 16.0, &text) as i32 + 46;
                 let (px, py) = (x as i32 + 34, y as i32 + 2);

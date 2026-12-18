@@ -114,7 +114,12 @@ impl StartedBrain {
         Self::start_logged(cmd, addr, wait, None)
     }
 
-    pub fn start_logged(mut cmd: Command, addr: SocketAddr, wait: Duration, log: Option<PathBuf>) -> Result<Self, String> {
+    pub fn start_logged(
+        mut cmd: Command,
+        addr: SocketAddr,
+        wait: Duration,
+        log: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let log = log.and_then(|p| {
             let mut o = std::fs::OpenOptions::new();
             o.create(true).append(true);
@@ -310,7 +315,12 @@ pub fn ensure_with(
             }
             eprintln!("Starting the brain on {addr}. It stops when Freefall exits.");
             let token = owner::random_hex()?;
-            let started = StartedBrain::start_logged(command_with(&python, addr, &token, launch), addr, wait, launch.log.clone())?;
+            let started = StartedBrain::start_logged(
+                command_with(&python, addr, &token, launch),
+                addr,
+                wait,
+                launch.log.clone(),
+            )?;
             Ok(Ensured {
                 started: Some(started),
                 url: owner::url(addr),

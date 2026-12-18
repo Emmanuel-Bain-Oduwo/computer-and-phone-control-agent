@@ -16,6 +16,8 @@ pub enum Action {
     Talk(bool),
     SetMode(PanelMode),
     Stop,
+    /// Live mode on or off (the realtime model hears and watches continuously).
+    Live(bool),
     /// The confirmation pill's Now (true) or Cancel (false).
     Confirm(bool),
     OpenSettings,
@@ -223,7 +225,9 @@ impl PanelModel {
 
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -234,33 +238,99 @@ mod tests {
     fn a_spoken_task_shows_its_steps_timings_and_the_waiting_confirmation() {
         let t0 = Instant::now();
         let mut m = PanelModel::new(PanelMode::Background);
-        m.apply(UiEvent::Transcript { role: "user".into(), text: "search for Jev".into(), last: true }, t0);
         m.apply(
-            UiEvent::Task { id: "t1".into(), state: "active".into(), title: "Search for Jev".into(), origin: Some("user".into()) },
+            UiEvent::Transcript {
+                role: "user".into(),
+                text: "search for Jev".into(),
+                last: true,
+            },
+            t0,
+        );
+        m.apply(
+            UiEvent::Task {
+                id: "t1".into(),
+                state: "active".into(),
+                title: "Search for Jev".into(),
+                origin: Some("user".into()),
+            },
             t0 + Duration::from_millis(900),
         );
-        m.apply(UiEvent::Label { label: "Working".into(), detail: None }, t0 + Duration::from_millis(900));
-        m.apply(UiEvent::Step { text: "Clicked the search field".into(), ok: true }, t0 + Duration::from_millis(2000));
-        m.apply(UiEvent::Step { text: "Typed \"Jev\"".into(), ok: true }, t0 + Duration::from_millis(2800));
-        m.apply(UiEvent::Confirm { summary: "press Search".into(), countdown_s: 3.0 }, t0 + Duration::from_millis(2800));
+        m.apply(
+            UiEvent::Label {
+                label: "Working".into(),
+                detail: None,
+            },
+            t0 + Duration::from_millis(900),
+        );
+        m.apply(
+            UiEvent::Step {
+                text: "Clicked the search field".into(),
+                ok: true,
+            },
+            t0 + Duration::from_millis(2000),
+        );
+        m.apply(
+            UiEvent::Step {
+                text: "Typed \"Jev\"".into(),
+                ok: true,
+            },
+            t0 + Duration::from_millis(2800),
+        );
+        m.apply(
+            UiEvent::Confirm {
+                summary: "press Search".into(),
+                countdown_s: 3.0,
+            },
+            t0 + Duration::from_millis(2800),
+        );
         let task = m.task.as_ref().unwrap();
         let texts: Vec<&str> = task.steps.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(texts, ["Heard \"search for Jev\"", "Clicked the search field", "Typed \"Jev\"", "Press Search"]);
+        assert_eq!(
+            texts,
+            [
+                "Heard \"search for Jev\"",
+                "Clicked the search field",
+                "Typed \"Jev\"",
+                "Press Search"
+            ]
+        );
         assert_eq!(task.steps[1].took, Some(Duration::from_millis(1100)));
         assert_eq!(m.status, "Working");
-        assert_eq!(m.waiting(t0 + Duration::from_millis(2800)), Some(("Press Search".into(), 3)));
+        assert_eq!(
+            m.waiting(t0 + Duration::from_millis(2800)),
+            Some(("Press Search".into(), 3))
+        );
         // The answer replaces the waiting step.
-        m.apply(UiEvent::Step { text: "Pressed Search".into(), ok: true }, t0 + Duration::from_secs(4));
+        m.apply(
+            UiEvent::Step {
+                text: "Pressed Search".into(),
+                ok: true,
+            },
+            t0 + Duration::from_secs(4),
+        );
         assert_eq!(m.task.as_ref().unwrap().steps.len(), 4);
         assert!(m.waiting(t0 + Duration::from_secs(4)).is_none());
         // Done ends the clock; a new task moves this one to Recent.
         m.apply(
-            UiEvent::Task { id: "t1".into(), state: "done".into(), title: "Search for Jev".into(), origin: None },
+            UiEvent::Task {
+                id: "t1".into(),
+                state: "done".into(),
+                title: "Search for Jev".into(),
+                origin: None,
+            },
             t0 + Duration::from_secs(5),
         );
-        assert_eq!(m.task.as_ref().unwrap().elapsed(t0 + Duration::from_secs(60)), Duration::from_millis(4100));
+        assert_eq!(
+            m.task.as_ref().unwrap().elapsed(t0 + Duration::from_secs(60)),
+            Duration::from_millis(4100)
+        );
         m.apply(
-            UiEvent::Task { id: "t2".into(), state: "active".into(), title: "Open Brave".into(), origin: None },
+            UiEvent::Task {
+                id: "t2".into(),
+                state: "active".into(),
+                title: "Open Brave".into(),
+                origin: None,
+            },
             t0 + Duration::from_secs(70),
         );
         assert_eq!(m.recent[0], ("Search for Jev".into(), "done".into()));
