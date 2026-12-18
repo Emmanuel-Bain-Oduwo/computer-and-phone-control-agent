@@ -54,12 +54,25 @@ pub enum Cmd {
 /// replies is on), the agent's Live voice through the voice player.
 struct AppSpeaker {
     replies: Option<Box<dyn Speaker>>,
+    /// Speak every reply, not only questions and short ones.
+    speak_all: bool,
     voice: audio::VoicePlayer,
+}
+
+/// Like Skydive, Freefall mostly answers on screen: it speaks questions,
+/// requests for the user (a password, a yes or no) and short replies; longer
+/// replies are shown in the bubble only.
+pub fn worth_saying(text: &str) -> bool {
+    let t = text.trim();
+    let lower = t.to_lowercase();
+    t.ends_with('?') || lower.contains("yes or no") || lower.contains("password") || t.chars().count() <= 70
 }
 
 impl Speaker for AppSpeaker {
     fn say(&mut self, text: &str) {
-        if let Some(r) = self.replies.as_mut() {
+        if let Some(r) = self.replies.as_mut()
+            && (self.speak_all || worth_saying(text))
+        {
             r.say(text);
         }
     }
@@ -187,6 +200,7 @@ fn session_loop(
     let mut real = crate::real_backends(mode, s.private_app.as_deref())?;
     real.backends.speaker = Box::new(AppSpeaker {
         replies: s.speak_replies.then(crate::speech::speaker),
+        speak_all: s.speak_all,
         voice: audio::VoicePlayer::default(),
     });
     let monitor = crate::require_monitor(mode, real.monitor).map_err(|w| crate::with_cause(w, real.monitor_error))?;
@@ -408,5 +422,20 @@ fn session_loop(
             c.capture_once()?;
             last_frame = Instant::now();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::worth_saying;
+
+    #[test]
+    fn questions_requests_and_short_replies_are_spoken() {
+        assert!(worth_saying("May I press Return? Say yes or no."));
+        assert!(worth_saying("Please type your password, then say done."));
+        assert!(worth_saying("Done."));
+        assert!(!worth_saying(
+            "I opened Brave, went to GitHub, found your three repositories and listed their open pull requests in the notes."
+        ));
     }
 }

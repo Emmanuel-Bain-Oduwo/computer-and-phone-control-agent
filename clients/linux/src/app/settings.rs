@@ -34,6 +34,8 @@ pub struct Settings {
     pub private_app: Option<String>,
     pub brain: String,
     pub speak_replies: bool,
+    /// Speak every reply aloud (off: only questions, requests and short replies).
+    pub speak_all: bool,
     pub memory: bool,
     pub overlay: bool,
     /// The planner, as the brain names it (`openai-compatible:Model`, `anthropic:...`).
@@ -64,6 +66,7 @@ impl Default for Settings {
             private_app: None,
             brain: freefall_client_core::protocol::DEFAULT_BRAIN_URL.into(),
             speak_replies: true,
+            speak_all: false,
             memory: true,
             overlay: true,
             provider: String::new(),

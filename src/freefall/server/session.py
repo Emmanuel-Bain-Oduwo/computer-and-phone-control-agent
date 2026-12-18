@@ -692,6 +692,18 @@ class Session:
                         await self.emit("live.transcript", role="user", text=text[:300], final=True)
                         self.resolve(pending, answer)
                         return
+                running = self.planning
+                if running is not None and not self.stopping:
+                    # Speech while a task runs steers it (no wake word needed):
+                    # "no, use my work Gmail", "also attach the PDF".
+                    said = addressed(text, self.cfg.wake_words, True) or text
+                    await self.emit("live.transcript", role="user", text=text[:300], final=True)
+                    running.add_utterance(said)
+                    running.feedback.append(
+                        f"While you were working the user said: {said!r}. If it corrects, changes or adds to "
+                        "the task, follow it now; otherwise carry on."
+                    )
+                    return
                 follow_up = time.monotonic() < getattr(self, "follow_up_until", 0.0)
                 request = addressed(text, self.cfg.wake_words, follow_up)
                 # What was heard, so the user sees it (the overlay's "You: ...").
@@ -1365,6 +1377,9 @@ class Session:
                 self.tasks.note(result.summary or result.status, t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)
+                    # The user may need a while (typing a password, finding a
+                    # file): their answer needs no wake word for 5 minutes.
+                    self.follow_up_until = time.monotonic() + max(300.0, self.cfg.follow_up_s)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
             else:
