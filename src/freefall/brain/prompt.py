@@ -148,9 +148,10 @@ OTHER_OPEN_COMMAND_LINE = (
 _OTHER_OPEN_LINES = {
     "linux": (
         _LINUX_SHORTCUTS.splitlines()[0],
-        '- To open an app, a folder or a web page write open "Name" (open "Firefox", open "Downloads", '
-        'open "https://chatgpt.com") instead of the app search. Switch apps with alt+tab; ctrl+l for the browser '
-        "address bar, ctrl+t for a new tab.",
+        '- To open or switch to an app, a folder or a web page ALWAYS write open "Name" (open "Brave", '
+        'open "Firefox", open "Downloads", open "https://github.com"): it is instant and exact. Never click '
+        "taskbar, dock or desktop icons or use the app search for that. ctrl+l focuses the browser address bar, "
+        "ctrl+t opens a new tab.",
     ),
     "windows": (
         _WINDOWS_SHORTCUTS.splitlines()[0],
