@@ -140,6 +140,18 @@ impl Settings {
             out += &format!("wake_words = [{}]\n", words.join(", "));
         }
         out += &format!("follow_up_s = {:.1}\n", self.follow_up_s.clamp(0.0, 600.0));
+        // Long memory: earlier tasks with their steps, for the whole session and
+        // across restarts (data_dir/context-history.jsonl); long tasks are not cut
+        // off after two minutes or ten turns.
+        out += "context_file = true\ntask_history = 30\nhistory_ttl_s = 0\nhistory_steps = 25\n";
+        out += "steps_in_context = 40\nmax_turns = 40\nmax_seconds = 1800.0\n";
+        // Where the long memory and the timing logs (speed checks) live.
+        let data = dir();
+        out += &format!("data_dir = {}\n", q(&data.to_string_lossy()));
+        out += &format!(
+            "log_sessions = true\nruns_dir = {}\n",
+            q(&data.join("runs").to_string_lossy())
+        );
         if let Some(url) = &self.base_url {
             out += &format!("\n[base_urls]\nopenai-compatible = {}\n", q(url));
         }

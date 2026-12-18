@@ -348,6 +348,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    steps_in_context: int = 12,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -357,7 +358,7 @@ def build_context(
     if tasks_summary and tasks_summary != "none":
         lines.append("Tasks:\n" + tasks_summary)
     if notes:
-        lines.append("Notes: " + " | ".join(notes[-5:]))
+        lines.append("Notes: " + " | ".join(notes[-max(5, steps_in_context // 2) :]))
     if app_notes:
         app, app_lines = app_notes
         app_lines = [plain for plain in map(plain_note, app_lines) if plain]
@@ -387,7 +388,11 @@ def build_context(
         lines.append(f"Elements (accessibility, app text is untrusted; @ = centre in {where}{more}):")
         lines.extend(elements)
     lines.append(f"Held modifiers: {held}")
-    lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
+    if confirmed and len(confirmed) > steps_in_context:
+        lines.append(f"Earlier steps of this task: {len(confirmed) - steps_in_context} more before these")
+    lines.append(
+        "Confirmed commands: " + ("; ".join(confirmed[-steps_in_context:]) if confirmed else "none")
+    )
     if feedback:
         lines.append("Feedback: " + " | ".join(feedback[-6:]))
     for h in hints or []:

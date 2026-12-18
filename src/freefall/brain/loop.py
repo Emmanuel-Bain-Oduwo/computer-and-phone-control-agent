@@ -207,6 +207,8 @@ class BrainConfig:
     # A Linux or Windows client that launches apps, folders and links
     # (capability `open`): the prompt offers `open "Name"` there too.
     can_open: bool = False
+    # Steps of the running task shown to the model each turn (long tasks).
+    steps_in_context: int = 12
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -1767,6 +1769,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            steps_in_context=max(1, self.cfg.steps_in_context),
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.

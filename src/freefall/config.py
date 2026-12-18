@@ -261,6 +261,16 @@ class Config:
     # after Freefall last spoke (audio/wake.py).
     wake_words: list[str] = field(default_factory=lambda: ["jarvis", "freefall", "free fall", "hey computer"])
     follow_up_s: float = 30.0
+    # Long memory (server/session.py): how many earlier tasks a follow-up
+    # sees, how long they count (0 = for the whole session), how many of each
+    # task's steps are kept with it, and whether they are kept on disk
+    # (data_dir/context-history.jsonl) so the next session continues the work.
+    task_history: int = 6
+    history_ttl_s: float = 1800.0
+    history_steps: int = 0
+    context_file: bool = False
+    # How many steps of the running task the model sees every turn.
+    steps_in_context: int = 12
     partial_every_s: float = 1.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner
