@@ -123,8 +123,6 @@ fn run(s: Settings) -> Result<(), String> {
         Err(e) => eprintln!("push to talk shortcut not bound ({e}); type requests here, or use the tray's Talk item"),
     }
 
-    // Typed requests from the terminal, as the Mac popover's ask field.
-    spawn_terminal(tx.clone());
 
     let owner_token = ensured.owner_token.or_else(|| owner::from_env(&ensured.url));
     session_loop(&s, &ensured.url, owner_token, tx, rx, ui_tx, ui_fanout)
@@ -229,6 +227,9 @@ fn session_loop(
     let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
     recipients.extend(disclosure::brain_recipient(url));
     gate.check(&recipients, &mut |l| eprintln!("{l}"))?;
+    // Typed requests from the terminal, as the Mac popover's ask field. Only
+    // now: the questions above (Drive, sharing) read the same terminal.
+    spawn_terminal(tx.clone());
 
     // Memory: the Mac app's store, sent as planner context.
     let mut store = memory::MemoryStore::default_dir().map(MemoryStore::open);
