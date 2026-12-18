@@ -47,6 +47,8 @@ pub enum Cmd {
     ClearMemory,
     /// The user's typed answer to a confirmation ("yes" / "no").
     Confirm(bool),
+    /// Switch Dry-run / Background / Drive: the session restarts in that mode.
+    SetMode(Mode),
     Quit,
 }
 
@@ -154,7 +156,100 @@ fn run(s: Settings) -> Result<(), String> {
     }
 
     let owner_token = ensured.owner_token.or_else(|| owner::from_env(&ensured.url));
-    session_loop(&s, &ensured.url, owner_token, tx, rx, ui_tx, ui_fanout)
+    let mut fans: Vec<Sender<UiEvent>> = ui_fanout.into_iter().collect();
+
+    // The panel (the Mac app's popover) when there is a desktop to show it on.
+    let gui = s.panel && (std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some());
+    let (panel_tx, panel_rx) = mpsc::channel::<UiEvent>();
+    if gui {
+        fans.push(panel_tx);
+    }
+    let quit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let url = ensured.url.clone();
+    let (session_s, session_tx, session_quit) = (s.clone(), tx.clone(), quit.clone());
+    let errors: Vec<Sender<UiEvent>> = fans.clone();
+    let session = std::thread::Builder::new()
+        .name("freefall-session".into())
+        .spawn(move || {
+            let mut s = session_s;
+            let result = loop {
+                match session_loop(&s, &url, owner_token.clone(), session_tx.clone(), &rx, ui_tx.clone(), fans.clone()) {
+                    Ok(End::Mode(mode)) => {
+                        s.mode = mode;
+                        if let Err(e) = s.save() {
+                            eprintln!("could not save the mode: {e}");
+                        }
+                        eprintln!("switching to {} mode", mode.as_str());
+                    }
+                    Ok(End::Quit) => break Ok(()),
+                    Err(e) => {
+                        for f in &errors {
+                            let _ = f.send(UiEvent::Error { code: "session".into(), message: e.clone() });
+                        }
+                        break Err(e);
+                    }
+                }
+            };
+            if result.is_ok() {
+                session_quit.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            result
+        })
+        .map_err(|e| e.to_string())?;
+
+    if gui {
+        let (atx, arx) = mpsc::channel::<freefall_desktop::model::Action>();
+        let cmds = tx.clone();
+        std::thread::spawn(move || {
+            use freefall_desktop::model::{Action, PanelMode};
+            for a in arx {
+                let cmd = match a {
+                    Action::Ask(text) => Cmd::Request(text),
+                    Action::Talk(true) => Cmd::TalkStart,
+                    Action::Talk(false) => Cmd::TalkEnd,
+                    Action::SetMode(m) => Cmd::SetMode(match m {
+                        PanelMode::DryRun => Mode::DryRun,
+                        PanelMode::Background => Mode::Background,
+                        PanelMode::Drive => Mode::Drive,
+                    }),
+                    Action::Stop => Cmd::Stop,
+                    Action::Confirm(yes) => Cmd::Confirm(yes),
+                    Action::OpenSettings => {
+                        tray::open_setup();
+                        continue;
+                    }
+                    Action::Quit => Cmd::Quit,
+                };
+                if cmds.send(cmd).is_err() {
+                    return;
+                }
+            }
+        });
+        let mode = freefall_desktop::model::PanelMode::parse(s.mode.as_str())
+            .unwrap_or(freefall_desktop::model::PanelMode::Drive);
+        let mut panel = freefall_desktop::panel::Panel::new(
+            freefall_desktop::model::PanelModel::new(mode),
+            panel_rx,
+            atx,
+            "Ctrl+Space",
+        );
+        panel.quit = quit.clone();
+        tray::set_show_flag(panel.show.clone());
+        if let Err(e) = freefall_desktop::panel::run(panel, "Freefall") {
+            eprintln!("no panel window ({e}); Freefall keeps running from the tray and terminal");
+        } else {
+            // The window closed for real: the app quits.
+            let _ = tx.send(Cmd::Quit);
+        }
+    }
+    session.join().map_err(|_| "the session thread stopped".to_string())?
+}
+
+/// Why a session ended.
+enum End {
+    Quit,
+    /// The user switched mode in the panel: start a new session in it.
+    Mode(Mode),
 }
 
 /// What the tray needs to know about the session: its state and replies.
@@ -200,10 +295,10 @@ fn session_loop(
     url: &str,
     owner_token: Option<String>,
     tx: Sender<Cmd>,
-    rx: Receiver<Cmd>,
+    rx: &Receiver<Cmd>,
     ui_tx: Sender<UiEvent>,
-    ui_fanout: Option<Sender<UiEvent>>,
-) -> Result<(), String> {
+    fans: Vec<Sender<UiEvent>>,
+) -> Result<End, String> {
     let mode = s.mode;
     let mut real = crate::real_backends(mode, s.private_app.as_deref())?;
     real.backends.speaker = Box::new(AppSpeaker {
@@ -239,7 +334,7 @@ fn session_loop(
     // Tasks the user started become memory (the Mac app's MemoryPolicy:
     // origin "user", when the task becomes active).
     let (remember, task_rx) = mpsc::channel::<String>();
-    let fan = ui_fanout.clone();
+    let fan = fans;
     c.set_ui(Box::new(move |e| {
         if let UiEvent::Task {
             state, title, origin, ..
@@ -254,7 +349,7 @@ fn session_loop(
             UiEvent::Error { code, message } if code != "audio_busy" => eprintln!("problem ({code}): {message}"),
             _ => {}
         }
-        if let Some(f) = &fan {
+        for f in &fan {
             let _ = f.send(e.clone());
         }
         let _ = ui_tx.send(e);
@@ -267,7 +362,8 @@ fn session_loop(
     gate.check(&recipients, &mut |l| eprintln!("{l}"))?;
     // Typed requests from the terminal, as the Mac popover's ask field. Only
     // now: the questions above (Drive, sharing) read the same terminal.
-    spawn_terminal(tx.clone());
+    static TERMINAL: std::sync::Once = std::sync::Once::new();
+    TERMINAL.call_once(|| spawn_terminal(tx.clone()));
 
     // Memory: the Mac app's store, sent as planner context.
     let mut store = memory::MemoryStore::default_dir().map(MemoryStore::open);
@@ -407,11 +503,21 @@ fn session_loop(
                             let _ = c.stop_live();
                         }
                         c.release_input();
-                        return Ok(());
+                        return Ok(End::Quit);
+                    }
+                    Cmd::SetMode(mode) => {
+                        if mode != s.mode {
+                            drop(mic);
+                            if live {
+                                let _ = c.stop_live();
+                            }
+                            c.release_input();
+                            return Ok(End::Mode(mode));
+                        }
                     }
                 },
                 Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                Err(mpsc::TryRecvError::Disconnected) => return Ok(End::Quit),
             }
         }
         c.poll_user()?;

@@ -260,7 +260,18 @@ impl Transport for WsTransport {
                     self.close_reason = frame.map(|f| f.reason.to_string()).filter(|r| !r.is_empty());
                     Ok(Some(Incoming::Closed))
                 }
-                Ok(_) => continue, // ping/pong: tungstenite answers on the next write
+                // tungstenite queues the Pong and sends it only on the next
+                // write: flush now, or a quiet client (a still screen, nothing
+                // to send) misses the brain's keepalive and is disconnected
+                // ("keepalive ping timeout").
+                Ok(Message::Ping(_)) => {
+                    match self.ws.flush() {
+                        Ok(()) => continue,
+                        Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => continue,
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+                Ok(_) => continue, // pong, raw frames
                 // Only the pipe says WouldBlock (nothing buffered yet); a timeout
                 // from the socket itself is an error, not "nothing arrived".
                 Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {
@@ -429,6 +440,39 @@ mod tests {
         assert_eq!(t.recv(Duration::from_millis(20)).unwrap(), None);
         assert_eq!(t.socket_read_timeout(), None);
         drop(t);
+        brain.join().unwrap();
+    }
+
+    #[test]
+    fn a_ping_is_answered_at_once_even_when_the_client_sends_nothing() {
+        // The brain's keepalive: it pings and waits for the pong. A client with
+        // a still screen writes nothing, so the pong must not wait for a write.
+        let (url, brain) = brain(|mut ws| {
+            ws.send(Message::Ping(b"alive?".to_vec().into())).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            let got = loop {
+                assert!(std::time::Instant::now() < deadline, "no pong while the client stayed quiet");
+                match ws.read().unwrap() {
+                    Message::Pong(p) => break p.to_vec(),
+                    _ => continue,
+                }
+            };
+            assert_eq!(got, b"alive?");
+            ws.send(Message::text("bye")).unwrap();
+            ws.close(None).unwrap();
+            while ws.read().is_ok() {}
+        });
+        let mut t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
+        // Only reads, never a write, as the app with nothing to send.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "the brain never got its pong");
+            if let Some(Incoming::Text(s)) = t.recv(Duration::from_millis(100)).unwrap() {
+                assert_eq!(s, "bye");
+                break;
+            }
+        }
+        drop(t); // closes the socket, so the brain's last read ends
         brain.join().unwrap();
     }
 

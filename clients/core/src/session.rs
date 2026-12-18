@@ -662,6 +662,9 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            if let Some(text) = crate::ui::step_text(&c.line) {
+                self.ui(UiEvent::Step { text, ok: result.ok });
+            }
             self.finished.push(result);
             self.queue.pop_front();
         }

@@ -47,7 +47,11 @@ impl ksni::Tray for FreefallTray {
         }
     }
     fn activate(&mut self, _x: i32, _y: i32) {
-        // A click toggles talking, as holding the shortcut does.
+        // A click opens the panel, as the Mac app's menu-bar icon does;
+        // without a panel it toggles talking.
+        if show_panel() {
+            return;
+        }
         self.talking = !self.talking;
         let _ = self.tx.send(if self.talking { Cmd::TalkStart } else { Cmd::TalkEnd });
     }
@@ -63,6 +67,15 @@ impl ksni::Tray for FreefallTray {
             }
             .into(),
             MenuItem::Separator,
+            StandardItem {
+                label: "Open Freefall".into(),
+                icon_name: "window-new".into(),
+                activate: Box::new(|_| {
+                    show_panel();
+                }),
+                ..Default::default()
+            }
+            .into(),
             StandardItem {
                 label: if self.talking {
                     "Send what I said".into()
@@ -120,7 +133,24 @@ impl ksni::Tray for FreefallTray {
 }
 
 /// Settings run `freefall-app setup` in the desktop's terminal.
-fn open_setup() {
+/// Where the tray asks the panel to show itself ("Open Freefall").
+static SHOW: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> = std::sync::OnceLock::new();
+
+pub fn set_show_flag(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let _ = SHOW.set(flag);
+}
+
+fn show_panel() -> bool {
+    match SHOW.get() {
+        Some(f) => {
+            f.store(true, std::sync::atomic::Ordering::SeqCst);
+            true
+        }
+        None => false,
+    }
+}
+
+pub fn open_setup() {
     let exe = std::env::current_exe().unwrap_or_else(|_| "freefall-app".into());
     let exe = exe.to_string_lossy().into_owned();
     for (term, flag) in [

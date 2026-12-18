@@ -36,6 +36,39 @@ pub enum UiEvent {
     Target { x: f64, y: f64, label: Option<String> },
     /// The brain's error, in its words.
     Error { code: String, message: String },
+    /// One action finished, in plain words ("Typed \"Jev\"", "Opened Brave"):
+    /// the panel's step list.
+    Step { text: String, ok: bool },
+}
+
+/// A command line as a step the user reads: "Opened Brave", "Typed \"Jev\"",
+/// "Pressed Return", "Clicked". None for lines that are not steps (wait, say,
+/// done, note, task, inspect).
+pub fn step_text(line: &str) -> Option<String> {
+    let l = line.trim();
+    let (verb, rest) = l.split_once(char::is_whitespace).unwrap_or((l, ""));
+    let rest = rest.trim();
+    let quoted = || rest.trim_matches('"').to_string();
+    let cap = |s: &str| {
+        let mut c = s.chars();
+        c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+    };
+    Some(match verb.to_lowercase().as_str() {
+        "open" => format!("Opened {}", quoted()),
+        "type" if rest.starts_with('#') => {
+            let text = rest.split_once(char::is_whitespace).map(|(_, t)| t.trim().trim_matches('"')).unwrap_or("");
+            format!("Typed \"{text}\"")
+        }
+        "type" => format!("Typed \"{}\"", quoted()),
+        "press" if rest.starts_with('#') => "Pressed a button".into(),
+        "press" => format!("Pressed {}", rest.split('+').map(cap).collect::<Vec<_>>().join("+")),
+        "click" | "double" => "Clicked".into(),
+        "focus" => "Focused a field".into(),
+        "scroll" => "Scrolled".into(),
+        "drag" => "Dragged".into(),
+        "move" => "Moved the pointer".into(),
+        _ => return None,
+    })
 }
 
 /// One overlay drawing, coordinates in global points (the brain maps them).
@@ -154,5 +187,17 @@ mod tests {
         assert!(from_message("say", &json!({"text": 3})).is_empty());
         assert!(from_message("ink.draw", &json!({})).is_empty());
         assert!(from_message("clock.report", &json!({})).is_empty());
+    }
+
+    #[test]
+    fn command_lines_read_as_steps() {
+        assert_eq!(step_text("open \"Brave\"").as_deref(), Some("Opened Brave"));
+        assert_eq!(step_text("type \"Jev\"").as_deref(), Some("Typed \"Jev\""));
+        assert_eq!(step_text("type #4 \"Jev\"").as_deref(), Some("Typed \"Jev\""));
+        assert_eq!(step_text("press return").as_deref(), Some("Pressed Return"));
+        assert_eq!(step_text("press ctrl+t").as_deref(), Some("Pressed Ctrl+T"));
+        assert_eq!(step_text("click 10 20").as_deref(), Some("Clicked"));
+        assert_eq!(step_text("wait 500"), None);
+        assert_eq!(step_text("done \"ok\""), None);
     }
 }

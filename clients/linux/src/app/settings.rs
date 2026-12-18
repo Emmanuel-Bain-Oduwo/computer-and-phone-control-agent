@@ -41,6 +41,8 @@ pub struct Settings {
     pub speak_all: bool,
     pub memory: bool,
     pub overlay: bool,
+    /// The Freefall panel window (off: tray, shortcuts and terminal only).
+    pub panel: bool,
     /// The planner, as the brain names it (`openai-compatible:Model`, `anthropic:...`).
     pub provider: String,
     /// The server for `openai-compatible:` models (OVHcloud AI Endpoints and others).
@@ -74,6 +76,7 @@ impl Default for Settings {
             speak_all: false,
             memory: true,
             overlay: true,
+            panel: true,
             provider: String::new(),
             base_url: None,
             key_env: String::new(),
@@ -260,6 +263,7 @@ pub fn apply_args(settings: &mut Settings, args: &[String]) -> Result<(), String
             "--private" => s.private_app = Some(value()?),
             "--brain" => s.brain = value()?,
             "--no-overlay" => s.overlay = false,
+            "--no-panel" => s.panel = false,
             "--no-speak" => s.speak_replies = false,
             "--no-memory" => s.memory = false,
             "--push-to-talk" => s.hands_free = false,
