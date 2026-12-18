@@ -82,10 +82,21 @@ def test_once_woken_the_conversation_needs_no_wake_word():
 def test_stop_listening_ends_the_conversation_and_long_talk_needs_the_wake_word():
     s = _session()
     _heard(s, "Jarvis, open Brave")
-    _heard(s, "so bro I told Jarvis to open GitHub and it opened the repository but now I am talking to it and it is not responding to me at all which is strange")
+    _heard(s, "so bro I told Jarvis to open GitHub and it opened the repository but now I am talking to it " * 5)
     assert len(s.start.await_args_list) == 1, "a long talk to someone else is not a task"
     _heard(s, "stop listening")
     _heard(s, "go to the last repo")
     assert len(s.start.await_args_list) == 1, "asleep until the wake word"
     _heard(s, "Jarvis, go to the last repo")
     assert s.start.await_args.args[0] == "go to the last repo"
+
+
+def test_a_real_request_of_forty_words_still_counts():
+    s = _session()
+    _heard(s, "Jarvis, open Brave")
+    _heard(
+        s,
+        "You have opened many tabs. I only want one Brave to be opened. Remove the others. I only want one to "
+        "remain. You have opened very many Braves. I only want one to remain open on my screen please.",
+    )
+    assert len(s.start.await_args_list) == 2

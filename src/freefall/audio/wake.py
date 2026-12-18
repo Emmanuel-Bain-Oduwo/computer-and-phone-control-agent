@@ -118,7 +118,7 @@ def looks_hallucinated(text: str) -> bool:
 
 # Without the wake word, only request-sized speech counts: a long talk to
 # someone else in the room is not a task.
-FOLLOW_UP_MAX_WORDS = 30
+FOLLOW_UP_MAX_WORDS = 80
 _SLEEP = ("stop listening", "go to sleep", "that's all", "thats all", "goodbye", "good bye")
 
 

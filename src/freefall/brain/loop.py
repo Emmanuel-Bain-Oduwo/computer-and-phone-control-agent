@@ -507,6 +507,7 @@ class Brain:
         self._stroke_points = 0
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
+        self._opened_this_task: set[str] = set()  # every `open` target that ran in this task
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
@@ -1432,8 +1433,17 @@ class Brain:
         refocus_error = refocus_error or await self._still_in_front(cmd)
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
+        opened_key = cmd.args["text"].strip().lower() if cmd.verb == "open" else None
         if refocus_error:
             res = ExecResult(cmd, error=refocus_error)
+        elif opened_key is not None and opened_key in self._opened_this_task:
+            # Opening the same app or page again launches another window (a
+            # weak model loops on `open "Brave"`): skip it and say why.
+            res = ExecResult(cmd)
+            self.feedback.append(
+                f'{cmd.as_written} was skipped: it is already open (opened earlier in this task). '
+                "Do the next step of the task, or write done if the task is finished."
+            )
         else:
             res = await self.executor.execute(
                 replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
@@ -1500,6 +1510,8 @@ class Brain:
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
+        if opened_key is not None and res.error is None:
+            self._opened_this_task.add(opened_key)
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):

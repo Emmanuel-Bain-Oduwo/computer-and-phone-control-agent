@@ -61,4 +61,4 @@ def test_comma_echoes_word_loops_sleep_and_long_talk():
     assert not looks_hallucinated("open Brave, then GitHub, then my repositories")
     assert is_sleep("Stop listening.") and is_sleep("Jarvis, go to sleep") and not is_sleep("open the sleep tracker app")
     assert request_sized("go to the last repo")
-    assert not request_sized("so bro " * 20)
+    assert not request_sized("so bro " * 45)
