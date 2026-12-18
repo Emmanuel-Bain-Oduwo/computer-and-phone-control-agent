@@ -11,6 +11,7 @@ use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
 use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
 use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use freefall_client_core::ui::UiEvent;
 use freefall_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
 
@@ -350,6 +351,7 @@ fn escape_twice_nacks_and_stops_every_later_command() {
         json!({"scope": "escape", "cmd_ids": [], "released": []})
     );
     assert!(c.stopped());
+    assert_eq!(*h.spoken.borrow(), ["<stop>"], "Esc twice stops the voice too");
     let r = command(
         &mut brain,
         &mut c,
@@ -812,18 +814,40 @@ fn a_failed_post_releases_and_so_do_release_all_and_exit() {
 #[test]
 fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let open = |name: &str, mode: &str| json!([{"cmd_id": "c1", "line": format!("open \"{name}\""), "frame_seq": 1, "mode": mode}]);
-    let (mut c, mut brain, _) = session(Mode::DryRun, false);
-    let r = command(&mut brain, &mut c, open("Notepad", "dry-run"));
-    assert_eq!(r[0]["observed"], json!({"via": "dry-run", "planned": ["open"]}));
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    // Dry-run resolves and reports what it would open, and opens nothing.
+    let r = command(&mut brain, &mut c, open("firefox", "dry-run"));
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "dry-run", "planned": ["open"], "opened": "app Firefox Web Browser"})
+    );
+    let r = command(&mut brain, &mut c, open("Downloads", "dry-run"));
+    assert_eq!(r[0]["observed"]["opened"], json!("folder Downloads"));
+    let r = command(&mut brain, &mut c, open("file:///etc/passwd", "dry-run"));
+    assert_eq!(r[0]["error"], json!("open_scheme_refused"));
+    let r = command(&mut brain, &mut c, open("Photoshop", "dry-run"));
+    assert_eq!(r[0]["error"], json!("open_not_found"));
+    assert!(h.opened.borrow().is_empty());
     let (mut c, mut brain, h) = session(Mode::Background, true);
     let r = command(&mut brain, &mut c, open("Notepad", "background"));
     assert_eq!(r[0]["error"], json!("off_target_app"));
-    let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
-    assert_eq!(
-        r[0]["error"],
-        json!("bad_command: this client cannot open apps or folders yet")
-    );
+    let r = command(&mut brain, &mut c, open("https://chatgpt.com", "background"));
+    assert_eq!(r[0]["error"], json!("off_target_app"), "Private mode opens no link");
     assert!(h.posted.borrow().is_empty());
+    assert!(h.opened.borrow().is_empty());
+}
+
+#[test]
+fn open_launches_in_background_and_the_session_offers_it() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "open \"FixtureApp\"", "frame_seq": 1, "mode": "background"}]),
+    );
+    // The fake menu has no FixtureApp: the model hears it was not found.
+    assert_eq!(r[0]["error"], json!("open_not_found"));
+    assert!(h.opened.borrow().is_empty());
 }
 
 #[test]
@@ -1041,4 +1065,125 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+#[test]
+fn replies_are_spoken_and_kept() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    brain.say("say", json!({"text": "Opening Firefox now"}));
+    c.pump(T).unwrap();
+    assert_eq!(c.said, ["Opening Firefox now"]);
+    assert_eq!(*h.spoken.borrow(), ["Opening Firefox now"]);
+}
+
+#[test]
+fn ask_policy_sends_the_users_answer_and_no_confirmer_is_a_no() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    let request =
+        |id: &str| json!({"confirm_id": id, "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 30});
+    // No one to ask: no.
+    brain.say("confirm.request", request("k0"));
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k0", "approved": false})
+    );
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = asked.clone();
+    let mut answers = vec![false, true];
+    c.set_confirmer(Box::new(move |r| {
+        log.borrow_mut().push(r.summary.clone());
+        answers.pop().unwrap()
+    }));
+    brain.say("confirm.request", request("k1"));
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    brain.say("confirm.request", request("k2"));
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k2", "approved": false})
+    );
+    assert_eq!(*asked.borrow(), ["press return (send)", "press return (send)"]);
+}
+
+#[test]
+fn the_desktop_app_session_talks_listens_and_remembers() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    c.set_ui(Box::new(move |e| log.borrow_mut().push(e)));
+    // Many requests in one session; a spoken one says so.
+    c.send_request("open Firefox", false).unwrap();
+    assert_eq!(brain.expect("input.text.append"), json!({"text": "open Firefox"}));
+    c.send_request("scroll down", true).unwrap();
+    assert_eq!(
+        brain.expect("input.text.append"),
+        json!({"text": "scroll down", "spoken": true})
+    );
+    c.send_replay("open Firefox").unwrap();
+    assert_eq!(
+        brain.expect("input.text.append"),
+        json!({"text": "open Firefox", "replay": true})
+    );
+    // Push to talk: audio frames (kind 2, increasing seq), then the end with the pointer.
+    c.send_audio(&[0u8; 1920]).unwrap();
+    c.send_audio(&[]).unwrap(); // nothing sent for an empty chunk
+    c.send_audio(&[0u8; 1920]).unwrap();
+    let a = brain.expect("media");
+    let b = brain.expect("media");
+    assert_eq!(
+        (a["kind"].clone(), a["seq"].clone(), b["seq"].clone()),
+        (json!(2), json!(1), json!(2))
+    );
+    c.end_audio(Some((10.4, 20.6))).unwrap();
+    assert_eq!(
+        brain.expect("input.audio.end"),
+        json!({"pointer": {"x": 10.0, "y": 21.0}})
+    );
+    // Live mode and the agent's voice.
+    c.start_live(Some("gemini-live:gemini-live-1"), true).unwrap();
+    assert_eq!(
+        brain.expect("live.start"),
+        json!({"provider": "gemini-live:gemini-live-1", "speak": true})
+    );
+    brain
+        .0
+        .send_binary(media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[0u8; 480]))
+        .unwrap();
+    c.pump(T).unwrap();
+    brain.say(
+        "live.transcript",
+        json!({"role": "user", "text": "open firefox", "final": true}),
+    );
+    c.pump(T).unwrap();
+    brain.say(
+        "live.activity",
+        json!({"who": "user", "active": true, "interrupted": true}),
+    );
+    c.pump(T).unwrap();
+    c.stop_live().unwrap();
+    assert_eq!(brain.expect("live.stop"), json!({}));
+    assert_eq!(*h.spoken.borrow(), ["<voice 480 bytes>", "<flush>", "<flush>"]);
+    // Memory is capped at the brain's limit; task actions are checked.
+    c.set_memory(&"x".repeat(3000)).unwrap();
+    assert_eq!(brain.expect("memory.set")["text"].as_str().unwrap().len(), 2000);
+    c.task_action("task.finish", "t1").unwrap();
+    assert_eq!(brain.expect("task.finish"), json!({"task_id": "t1"}));
+    assert!(c.task_action("task.delete_everything", "t1").is_err());
+    // The UI saw the transcript and the activity.
+    let seen = seen.borrow();
+    assert!(seen.contains(&UiEvent::Transcript {
+        role: "user".into(),
+        text: "open firefox".into(),
+        last: true
+    }));
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, UiEvent::Activity { interrupted: true, .. }))
+    );
 }

@@ -51,5 +51,9 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         ax: Box::new(ax::WinAx::new(background)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
+        // TODO(open): ShellExecuteW launcher; needs a Windows desktop to test.
+        opener: Box::new(freefall_client_core::backend::NoOpener),
+        // TODO(voice): SAPI speaker; needs a Windows desktop to test.
+        speaker: Box::new(freefall_client_core::backend::Silent),
     })
 }

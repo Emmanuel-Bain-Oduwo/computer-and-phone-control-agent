@@ -83,10 +83,51 @@ pub trait Input {
     }
 }
 
+/// Opens apps, folders and links for `open "name"` (the Mac app's
+/// NSWorkspace). Resolution rules live in [`crate::open`].
+pub trait Opener {
+    /// False: this client has no launcher, so `open` is not offered to the
+    /// model (no `open` capability) and acting on one says so.
+    fn available(&self) -> bool {
+        false
+    }
+    /// What `name` means on this computer, or the error code for the model.
+    fn resolve(&self, _name: &str) -> Result<crate::open::OpenTarget, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+    /// Launch it. `activate`: bring it forward (drive); background asks the
+    /// OS not to take focus where it can. Returns `observed.via`.
+    fn open(&mut self, _target: &crate::open::OpenTarget, _activate: bool) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+}
+
+/// A client without a launcher.
+pub struct NoOpener;
+impl Opener for NoOpener {}
+
+/// Speaks the brain's `say` lines aloud (the Mac app's Speak replies).
+/// Speaking never blocks the session; a new line replaces the one playing.
+pub trait Speaker {
+    fn say(&mut self, _text: &str) {}
+    /// Esc twice and the end of a run stop the voice at once.
+    fn stop(&mut self) {}
+    /// Live mode: the agent's own voice, PCM16 little-endian 24 kHz mono.
+    fn play_voice(&mut self, _pcm: &[u8]) {}
+    /// Live mode stopped or the user talked over it: drop what is queued.
+    fn flush_voice(&mut self) {}
+}
+
+/// No voice: replies are only printed.
+pub struct Silent;
+impl Speaker for Silent {}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    pub opener: Box<dyn Opener>,
+    pub speaker: Box<dyn Speaker>,
 }

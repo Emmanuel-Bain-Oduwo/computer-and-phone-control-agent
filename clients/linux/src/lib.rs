@@ -40,11 +40,17 @@ pub mod target;
 pub mod windows;
 
 #[cfg(target_os = "linux")]
+pub mod app;
+#[cfg(target_os = "linux")]
 pub mod atspi_dbus;
+#[cfg(target_os = "linux")]
+pub mod opener;
 #[cfg(target_os = "linux")]
 pub mod portal_dbus;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pw;
+#[cfg(target_os = "linux")]
+pub mod speech;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
@@ -157,6 +163,8 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token: None,
+        // Sends, deletes, payments and passwords: the user says yes in the terminal.
+        confirmer: Some(Box::new(runner::ask_confirm_in_terminal)),
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }
@@ -290,6 +298,8 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        opener: Box::new(crate::opener::LinuxOpener::new()),
+                        speaker: crate::speech::speaker(),
                     },
                     target,
                     monitor,
@@ -323,6 +333,8 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        opener: Box::new(crate::opener::LinuxOpener::new()),
+                        speaker: crate::speech::speaker(),
                     },
                     target,
                     monitor,

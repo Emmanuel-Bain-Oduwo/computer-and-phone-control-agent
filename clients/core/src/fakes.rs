@@ -185,6 +185,56 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    /// What the fake opener launched: (summary, activate).
+    pub opened: Rc<RefCell<Vec<(String, bool)>>>,
+    /// What the fake speaker said; "<stop>" for each stop.
+    pub spoken: Rc<RefCell<Vec<String>>>,
+}
+
+#[derive(Default)]
+pub struct FakeSpeaker {
+    pub spoken: Rc<RefCell<Vec<String>>>,
+}
+
+impl crate::backend::Speaker for FakeSpeaker {
+    fn say(&mut self, text: &str) {
+        self.spoken.borrow_mut().push(text.to_string());
+    }
+    fn stop(&mut self) {
+        self.spoken.borrow_mut().push("<stop>".into());
+    }
+    fn play_voice(&mut self, pcm: &[u8]) {
+        self.spoken.borrow_mut().push(format!("<voice {} bytes>", pcm.len()));
+    }
+    fn flush_voice(&mut self) {
+        self.spoken.borrow_mut().push("<flush>".into());
+    }
+}
+
+/// A launcher over a fixed home (`/home/fake` with Downloads) and one app,
+/// "Firefox Web Browser" (alias firefox). Records what it opened.
+#[derive(Default)]
+pub struct FakeOpener {
+    pub opened: Rc<RefCell<Vec<(String, bool)>>>,
+}
+
+impl crate::backend::Opener for FakeOpener {
+    fn available(&self) -> bool {
+        true
+    }
+    fn resolve(&self, name: &str) -> Result<crate::open::OpenTarget, String> {
+        let apps = [crate::open::InstalledApp {
+            name: "Firefox Web Browser".into(),
+            aliases: vec!["firefox".into()],
+            launch: "/usr/share/applications/firefox.desktop".into(),
+        }];
+        let folders = |p: &std::path::Path| p == std::path::Path::new("/home/fake/Downloads");
+        crate::open::resolve(name, std::path::Path::new("/home/fake"), &folders, &apps).map_err(String::from)
+    }
+    fn open(&mut self, target: &crate::open::OpenTarget, activate: bool) -> Result<&'static str, String> {
+        self.opened.borrow_mut().push((target.summary(), activate));
+        Ok("fake-open")
+    }
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -203,7 +253,11 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     }
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
+    let opener = FakeOpener::default();
+    let speaker = FakeSpeaker::default();
     let handles = FakeHandles {
+        opened: opener.opened.clone(),
+        spoken: speaker.spoken.clone(),
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
@@ -220,6 +274,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
+            opener: Box::new(opener),
+            speaker: Box::new(speaker),
         },
         handles,
     )

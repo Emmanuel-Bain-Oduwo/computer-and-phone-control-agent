@@ -137,6 +137,51 @@ impl Gate {
     }
 }
 
+/// The entry that records the Drive consent in `client-consent.json`, next to
+/// the accepted recipients. Versioned: a changed Drive contract asks again.
+pub const DRIVE_CONSENT: &str = "drive-mode:v1";
+
+/// The answer that allows Drive. A word, not Enter: Enter is the recipients'
+/// yes, and Drive must not ride along on it.
+pub const DRIVE_WORD: &str = "drive";
+
+impl Gate {
+    /// Ok once the user allowed Drive mode (now or on an earlier run), as the
+    /// Mac app's "Allow Drive mode" setting. `--yes` does not cover it: Drive
+    /// moves the real mouse and keyboard in every app on the screen, so the
+    /// user types the word once in a terminal. An error, and no input, otherwise.
+    pub fn check_drive(&mut self, output: &mut dyn FnMut(String)) -> Result<(), String> {
+        let before = self.accepted();
+        if before.as_ref().is_some_and(|a| a.contains(DRIVE_CONSENT)) {
+            output("drive: allowed on an earlier run".into());
+            return Ok(());
+        }
+        let question = format!(
+            "Drive mode uses your real mouse and keyboard, in any app on this screen, like a person. \
+             It still asks before sending, deleting, paying or entering a password. Press Esc twice \
+             (on Wayland: the stop shortcut) to stop everything; on X11, moving the mouse or typing \
+             takes over. Type {DRIVE_WORD} and Enter to allow it on this computer, anything else to stop: "
+        );
+        let answer = (self.ask)(&question);
+        if !answer
+            .as_deref()
+            .is_some_and(|a| a.trim().eq_ignore_ascii_case(DRIVE_WORD))
+        {
+            return Err(match answer {
+                None => format!(
+                    "drive mode needs your consent once, typed in a terminal ({DRIVE_WORD}), and no one could answer"
+                ),
+                Some(_) => "drive mode not allowed: nothing was moved or typed".into(),
+            });
+        }
+        let mut accepted = before.unwrap_or_default();
+        accepted.insert(DRIVE_CONSENT.to_string());
+        self.remember(accepted)?;
+        output("drive: allowed on this computer (remove it from ~/.freefall/client-consent.json to ask again)".into());
+        Ok(())
+    }
+}
+
 fn output_sharing(sharing: &Option<String>, output: &mut dyn FnMut(String)) {
     if let Some(line) = sharing {
         output(line.clone());
@@ -216,6 +261,41 @@ mod tests {
             answers.pop().flatten()
         });
         (Gate::new(Some(path.to_path_buf()), yes, ask), asked)
+    }
+
+    #[test]
+    fn drive_needs_the_typed_word_once_and_yes_or_enter_does_not_cover_it() {
+        let d = dir("drive");
+        let path = d.join(".freefall").join(FILE);
+        let mut out = Vec::new();
+        // --yes and a bare Enter are the recipients' yes, never Drive's.
+        let (mut g, asked) = gate(&path, true, &[Some("\n"), Some("y\n"), None, Some(" Drive \n")]);
+        assert!(g.check_drive(&mut |l| out.push(l)).unwrap_err().contains("not allowed"));
+        assert!(g.check_drive(&mut |l| out.push(l)).unwrap_err().contains("not allowed"));
+        assert!(
+            g.check_drive(&mut |l| out.push(l))
+                .unwrap_err()
+                .contains("no one could answer")
+        );
+        assert!(!path.exists(), "a refusal stores nothing");
+        g.check_drive(&mut |l| out.push(l)).unwrap();
+        assert_eq!(asked.borrow().len(), 4);
+        assert!(
+            asked.borrow()[0].contains("real mouse and keyboard"),
+            "{:?}",
+            asked.borrow()
+        );
+        // Remembered: no question on a later run, and the recipients' set still works beside it.
+        g.check_drive(&mut |l| out.push(l)).unwrap();
+        assert_eq!(asked.borrow().len(), 4);
+        assert!(out.last().unwrap().contains("earlier run"), "{out:?}");
+        g.check(&names(&["OVHcloud"]), &mut |l| out.push(l)).unwrap();
+        let stored = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            stored.contains(DRIVE_CONSENT) && stored.contains("OVHcloud"),
+            "{stored}"
+        );
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

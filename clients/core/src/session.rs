@@ -82,6 +82,16 @@ fn another_freefall(error: String) -> String {
     }
 }
 
+/// The brain's memory limit (`MAX_MEMORY_CHARS` in server/session.py).
+pub const MEMORY_CHARS: usize = 2000;
+
+/// Receives what a desktop UI shows.
+pub type UiSink = Box<dyn FnMut(crate::ui::UiEvent)>;
+use crate::ui::UiEvent;
+
+/// Asks the user about one `confirm.request`; true is yes.
+pub type Confirmer = Box<dyn FnMut(&ConfirmRequest) -> bool>;
+
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
@@ -144,6 +154,12 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Answers confirmations under ConfirmPolicy::Ask.
+    confirmer: Option<Confirmer>,
+    /// The desktop UI's view of brain events (overlay, tray).
+    ui: Option<UiSink>,
+    /// Sequence of the microphone's media frames.
+    audio_seq: u32,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -175,6 +191,9 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirmer: None,
+            ui: None,
+            audio_seq: 0,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -214,6 +233,9 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.b.opener.available() {
+            capabilities.push(OPEN_CAPABILITY.to_string()); // the brain lists `open "Name"`
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -287,6 +309,99 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    // ---- The desktop app's session (Linux and Windows), as the Mac app's
+    // ClientSession: many requests in one session, push to talk, Live mode,
+    // memory and task actions.
+
+    /// A new request after Esc twice: input runs again (the Mac app's
+    /// `resumeInput`). Nothing that was stopped is replayed.
+    pub fn resume(&mut self) {
+        self.stopped = false;
+        self.arbiter = InputArbiter::new();
+    }
+
+    /// A typed or transcribed request. `spoken`: it came from the user's
+    /// voice (the brain then reads it as speech). Resumes input first.
+    pub fn send_request(&mut self, text: &str, spoken: bool) -> Result<(), String> {
+        self.resume();
+        if spoken {
+            self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "spoken": true }))
+        } else {
+            self.send_text(text)
+        }
+    }
+
+    /// History's replay: the brain starts it as a model task (`replay`), so
+    /// the title is never remembered as the user's words.
+    pub fn send_replay(&mut self, text: &str) -> Result<(), String> {
+        self.resume();
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "replay": true }))
+    }
+
+    /// One chunk of microphone audio: PCM16 little-endian, 24 kHz, mono
+    /// (40 ms = 1920 bytes on the Mac). Push to talk and Live mode.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if pcm.is_empty() {
+            return Ok(());
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        let frame = crate::media::encode(crate::media::MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(frame)
+    }
+
+    /// Push to talk released. `pointer`: where the user points, in global
+    /// points, so a spoken "click" lands there.
+    pub fn end_audio(&mut self, pointer: Option<(f64, f64)>) -> Result<(), String> {
+        self.resume();
+        let data = match pointer {
+            Some((x, y)) => json!({ "pointer": { "x": x.round(), "y": y.round() } }),
+            None => json!({}),
+        };
+        self.send(ev::INPUT_AUDIO_END, &data)
+    }
+
+    /// Start the always-on voice and screen session. `provider`: None for the
+    /// brain's default Live model; `speak`: the brain sends the agent's voice.
+    pub fn start_live(&mut self, provider: Option<&str>, speak: bool) -> Result<(), String> {
+        self.resume();
+        let mut data = json!({ "speak": speak });
+        if let Some(p) = provider {
+            data["provider"] = json!(p);
+        }
+        self.send(ev::LIVE_START, &data)
+    }
+
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        self.b.speaker.flush_voice();
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// Planner context from the local memory; "" clears it on the brain.
+    /// Capped at the brain's limit (it refuses longer).
+    pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
+        let capped: String = text.chars().take(MEMORY_CHARS).collect();
+        self.send(ev::MEMORY_SET, &json!({ "text": capped }))
+    }
+
+    /// `task.activate`, `task.dismiss` or `task.finish` for one task.
+    pub fn task_action(&mut self, kind: &str, task_id: &str) -> Result<(), String> {
+        if ![ev::TASK_ACTIVATE, ev::TASK_DISMISS, ev::TASK_FINISH].contains(&kind) {
+            return Err(format!("unknown task action {kind}"));
+        }
+        self.send(kind, &json!({ "task_id": task_id }))
+    }
+
+    /// What the brain sent that a desktop UI shows (overlay, tray, history).
+    pub fn set_ui(&mut self, sink: UiSink) {
+        self.ui = Some(sink);
+    }
+
+    fn ui(&mut self, e: UiEvent) {
+        if let Some(sink) = self.ui.as_mut() {
+            sink(e);
+        }
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -398,11 +513,29 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(bytes)) => {
+                // The agent's voice (Live mode): PCM16 24 kHz mono to the speaker.
+                if let Ok((crate::media::MediaKind::VoiceOut, _, _, pcm)) = crate::media::decode(&bytes) {
+                    self.b.speaker.play_voice(pcm);
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
         let event = BrainEvent::parse(&text)?;
+        if self.ui.is_some()
+            && let Ok(raw) = serde_json::from_str::<Value>(&text)
+            && let Some(kind) = raw.get("type").and_then(Value::as_str)
+        {
+            let data = raw.get("data").cloned().unwrap_or(Value::Null);
+            for e in crate::ui::from_message(kind, &data) {
+                if let UiEvent::Activity { interrupted: true, .. } | UiEvent::Live { on: false, .. } = &e {
+                    self.b.speaker.flush_voice();
+                }
+                self.ui(e);
+            }
+        }
         self.handle(&event)?;
         Ok(Some(event))
     }
@@ -420,14 +553,23 @@ impl<T: Transport> Client<T> {
                 }
                 self.labels.push(l.label.clone());
             }
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
+            BrainEvent::Say(s) => {
+                self.b.speaker.say(&s.text);
+                self.said.push(s.text.clone());
+            }
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = !self.stopped
+                    && match self.cfg.confirm {
+                        ConfirmPolicy::Approve => true,
+                        ConfirmPolicy::Deny => false,
+                        // The user answers; no one to ask is a no.
+                        ConfirmPolicy::Ask => self.confirmer.as_mut().is_some_and(|ask| ask(r)),
+                    };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -526,6 +668,13 @@ impl<T: Transport> Client<T> {
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
+            // Guide's `point X Y "label"`: the companion shows the spot.
+            if matches!(&line, Line::NoInput { verb } if verb == "point")
+                && let Some((x, y, label)) = point_args(&c.line)
+                && let Some((gx, gy)) = self.global_point(c, x, y)
+            {
+                self.ui(UiEvent::Target { x: gx, y: gy, label });
+            }
             return Ok(json!({ "via": "noop" }));
         }
         let target = self.binding();
@@ -552,6 +701,16 @@ impl<T: Transport> Client<T> {
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
+        // The companion flies to where the pointer acts, before it acts.
+        if let Some((px, py)) = line.point()
+            && let Ok((gx, gy)) = mapping.to_global(px, py)
+        {
+            self.ui(UiEvent::Target {
+                x: gx,
+                y: gy,
+                label: None,
+            });
+        }
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
@@ -578,6 +737,13 @@ impl<T: Transport> Client<T> {
                 Err(e)
             }
         }
+    }
+
+    /// A frame pixel of the command's frame in global points.
+    fn global_point(&self, c: &WireCommand, x: i64, y: i64) -> Option<(f64, f64)> {
+        let seq = c.frame_seq.or(c.seq)?;
+        let (_, m) = self.frames.iter().find(|(s, _)| *s == seq)?;
+        m.to_global(x, y).ok()
     }
 
     /// Let go of every key and button the agent holds (drive mode), as a stop
@@ -611,6 +777,12 @@ impl<T: Transport> Client<T> {
         self.monitor = Some(monitor);
     }
 
+    /// Who answers `confirm.request` under [`ConfirmPolicy::Ask`]: true is
+    /// the user's yes. Called with the request's summary and countdown.
+    pub fn set_confirmer(&mut self, ask: Confirmer) {
+        self.confirmer = Some(ask);
+    }
+
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
@@ -630,19 +802,40 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`), never a folder or a link.
+    /// Dry-run resolves and reports only; Guide never opens anything.
+    /// Background opens without bringing it forward where the OS allows;
+    /// Drive brings it forward. Reports the kind and name, never a full path.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
+        if self.cfg.mode == Mode::Guide {
+            return Err("bad_command: guide mode never acts".into());
+        }
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
         {
             return Err("off_target_app".into());
         }
-        if self.cfg.mode == Mode::DryRun {
-            return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+        if !self.b.opener.available() {
+            if self.cfg.mode == Mode::DryRun {
+                return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+            }
+            return Err("bad_command: this client cannot open apps or folders yet".into());
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let target = self.b.opener.resolve(name)?;
+        let opened = target.summary();
+        if self.cfg.mode == Mode::DryRun {
+            return Ok(json!({ "via": "dry-run", "planned": ["open"], "opened": opened }));
+        }
+        let via = self.b.opener.open(&target, self.cfg.mode == Mode::Drive)?;
+        // Drive reports the app's display name so the brain can check the
+        // frontmost app afterwards (the Mac app's `opened_app`).
+        match (&target, self.cfg.mode) {
+            (crate::open::OpenTarget::App { name, .. }, Mode::Drive) => {
+                Ok(json!({ "via": via, "opened": opened, "opened_app": name }))
+            }
+            _ => Ok(json!({ "via": via, "opened": opened })),
+        }
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -732,6 +925,7 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                self.b.speaker.stop();
                 NackScope::Escape
             }
         };
@@ -784,6 +978,19 @@ impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
     }
+}
+
+/// `point X Y ["label"]` -> (x, y, label); None for `point "..."` (pointer lane).
+fn point_args(line: &str) -> Option<(i64, i64, Option<String>)> {
+    let rest = line.trim().strip_prefix("point")?.trim_start();
+    let mut parts = rest.splitn(3, |c: char| c.is_whitespace() || c == ',');
+    let x = parts.next()?.trim().parse::<f64>().ok()?.round() as i64;
+    let y = parts.next()?.trim().parse::<f64>().ok()?.round() as i64;
+    let label = parts
+        .next()
+        .map(|l| l.trim().trim_matches('"').to_string())
+        .filter(|l| !l.is_empty());
+    Some((x, y, label))
 }
 
 #[cfg(test)]

@@ -1,0 +1,319 @@
+//! `freefall-app`: the Linux desktop app, as the Mac menu-bar app. One
+//! session that lives as long as the app, many requests, push to talk (hold
+//! the talk shortcut), Live mode, spoken replies, memory, the overlay and the
+//! tray. The brain is started with an owner token when none is running.
+//!
+//! Threads: the session thread owns the [`Client`] (its backends are not
+//! `Send`) and takes [`Cmd`]s from one channel; the microphone, shortcuts,
+//! tray and terminal send to it. UI events go out on another channel to the
+//! overlay and the tray.
+
+pub mod audio;
+pub mod hotkey;
+pub mod overlay;
+pub mod secrets;
+pub mod settings;
+pub mod tray;
+
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use freefall_client_core::backend::Speaker;
+use freefall_client_core::consent::Gate;
+use freefall_client_core::memory::{self, MemoryStore};
+use freefall_client_core::protocol::Mode;
+use freefall_client_core::transport::WsTransport;
+use freefall_client_core::ui::UiEvent;
+use freefall_client_core::{Client, ClientConfig, brain, disclosure, owner, runner};
+
+use settings::Settings;
+
+/// What the session thread is asked to do.
+#[derive(Debug)]
+pub enum Cmd {
+    /// A typed request.
+    Request(String),
+    /// Push to talk pressed / released.
+    TalkStart,
+    TalkEnd,
+    /// One 40 ms microphone chunk.
+    Audio(Vec<u8>),
+    /// Live mode on or off.
+    Live(bool),
+    /// Stop everything (the tray's Stop, the stop shortcut).
+    Stop,
+    /// Memory cleared in the tray.
+    ClearMemory,
+    Quit,
+}
+
+/// The speaker for the app: replies through speech-dispatcher (when Speak
+/// replies is on), the agent's Live voice through the voice player.
+struct AppSpeaker {
+    replies: Option<Box<dyn Speaker>>,
+    voice: audio::VoicePlayer,
+}
+
+impl Speaker for AppSpeaker {
+    fn say(&mut self, text: &str) {
+        if let Some(r) = self.replies.as_mut() {
+            r.say(text);
+        }
+    }
+    fn stop(&mut self) {
+        if let Some(r) = self.replies.as_mut() {
+            r.stop();
+        }
+        self.voice.flush();
+    }
+    fn play_voice(&mut self, pcm: &[u8]) {
+        self.voice.play(pcm);
+    }
+    fn flush_voice(&mut self) {
+        self.voice.flush();
+    }
+}
+
+/// Run the app until Quit. Returns the exit code.
+pub fn main(args: Vec<String>) -> i32 {
+    let mut s = Settings::load();
+    if let Err(e) = settings::apply_args(&mut s, &args) {
+        eprintln!("{e}\n{}", settings::USAGE);
+        return 2;
+    }
+    if args.iter().any(|a| a == "setup") {
+        return match settings::setup(&mut s) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
+    match run(s) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+fn run(s: Settings) -> Result<(), String> {
+    // The brain: ours, with a fresh owner token, unless one already listens.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let ensured = brain::ensure(&s.brain, brain::linux_python(&exe), brain::START_WAIT, &s.launch())
+        .map_err(|e| format!("{e}\n{}", brain::START_HINT))?;
+    let _brain = ensured.started; // stops the brain when the app exits
+
+    let (tx, rx) = mpsc::channel::<Cmd>();
+    let (ui_tx, ui_rx) = mpsc::channel::<UiEvent>();
+
+    // The overlay and the tray show UI events; the tray also sends commands.
+    overlay::start(&s, ui_rx);
+    let ui_fanout = tray::start(tx.clone(), &s);
+
+    // Push to talk: the talk shortcut (KDE/GNOME portal on Wayland, a key grab on X11).
+    match crate::app::settings::bind_shortcuts(&s, tx.clone()) {
+        Ok(note) => eprintln!("{note}"),
+        Err(e) => eprintln!("push to talk shortcut not bound ({e}); type requests here, or use the tray's Talk item"),
+    }
+
+    // Typed requests from the terminal, as the Mac popover's ask field.
+    spawn_terminal(tx.clone());
+
+    let owner_token = ensured.owner_token.or_else(|| owner::from_env(&ensured.url));
+    session_loop(&s, &ensured.url, owner_token, tx, rx, ui_tx, ui_fanout)
+}
+
+/// What the tray needs to know about the session: its state and replies.
+pub type UiReceiver = Receiver<UiEvent>;
+
+fn spawn_terminal(tx: Sender<Cmd>) {
+    std::thread::Builder::new()
+        .name("freefall-terminal".into())
+        .spawn(move || {
+            use std::io::BufRead;
+            eprintln!(
+                "Freefall is ready. Hold the talk shortcut and speak, or type a request and press Enter.\n\
+                 Commands: :live (Live mode on/off), :stop, :forget (clear memory), :quit"
+            );
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                let line = line.trim().to_string();
+                let cmd = match line.as_str() {
+                    "" => continue,
+                    ":quit" | ":q" => Cmd::Quit,
+                    ":stop" => Cmd::Stop,
+                    ":forget" => Cmd::ClearMemory,
+                    ":live" => Cmd::Live(true),
+                    ":live off" => Cmd::Live(false),
+                    ":talk" => Cmd::TalkStart,
+                    ":done" => Cmd::TalkEnd,
+                    _ => Cmd::Request(line),
+                };
+                let quit = matches!(cmd, Cmd::Quit);
+                if tx.send(cmd).is_err() || quit {
+                    break;
+                }
+            }
+        })
+        .expect("terminal thread");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn session_loop(
+    s: &Settings,
+    url: &str,
+    owner_token: Option<String>,
+    tx: Sender<Cmd>,
+    rx: Receiver<Cmd>,
+    ui_tx: Sender<UiEvent>,
+    ui_fanout: Option<Sender<UiEvent>>,
+) -> Result<(), String> {
+    let mode = s.mode;
+    let mut real = crate::real_backends(mode, s.private_app.as_deref())?;
+    real.backends.speaker = Box::new(AppSpeaker {
+        replies: s.speak_replies.then(crate::speech::speaker),
+        voice: audio::VoicePlayer::default(),
+    });
+    let monitor = crate::require_monitor(mode, real.monitor).map_err(|w| crate::with_cause(w, real.monitor_error))?;
+
+    let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
+    cfg.owner_token = owner_token;
+    cfg.mode = mode;
+    let mut gate = Gate::terminal(false).sharing(format!(
+        "Freefall is sharing your screen with the brain at {url} while the app runs. Esc twice (on Wayland: the stop shortcut) stops everything."
+    ));
+    if mode == Mode::Drive {
+        gate.check_drive(&mut |l| eprintln!("{l}"))?;
+        cfg.drive_consent = true;
+    }
+    if let Some(name) = &s.private_app {
+        cfg.scope = freefall_client_core::privacy::CaptureScope::Private {
+            display: 1,
+            binding: real.target.ok_or("no target app")?,
+            name: name.clone(),
+        };
+    }
+    cfg.confirm = freefall_client_core::safety::ConfirmPolicy::Ask;
+    let t = WsTransport::connect(url, Duration::from_secs(5))?;
+    let mut c = Client::new(cfg, t, real.backends);
+    c.set_user_monitor(crate::user_monitor(monitor));
+    c.set_confirmer(Box::new(runner::ask_confirm_in_terminal));
+    // Tasks the user started become memory (the Mac app's MemoryPolicy:
+    // origin "user", when the task becomes active).
+    let (remember, task_rx) = mpsc::channel::<String>();
+    let fan = ui_fanout.clone();
+    c.set_ui(Box::new(move |e| {
+        if let UiEvent::Task {
+            state, title, origin, ..
+        } = &e
+            && state == "active"
+            && origin.as_deref() == Some("user")
+        {
+            let _ = remember.send(title.clone());
+        }
+        if let Some(f) = &fan {
+            let _ = f.send(e.clone());
+        }
+        let _ = ui_tx.send(e);
+    }));
+    let created = c.start(Duration::from_secs(5))?;
+    eprintln!("session {} with {}", created.session, created.brain);
+    eprintln!("{}", disclosure::line(&created, &disclosure::env_base_url));
+    let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
+    recipients.extend(disclosure::brain_recipient(url));
+    gate.check(&recipients, &mut |l| eprintln!("{l}"))?;
+
+    // Memory: the Mac app's store, sent as planner context.
+    let mut store = memory::MemoryStore::default_dir().map(MemoryStore::open);
+    if s.memory
+        && let Some(m) = &store
+    {
+        c.set_memory(&m.contents.context())?;
+    }
+
+    let mut mic: Option<audio::Mic> = None;
+    let mut live = false;
+    let mut last_frame = Instant::now() - Duration::from_secs(10);
+    loop {
+        // Commands from the tray, terminal, shortcuts and microphone.
+        loop {
+            match rx.try_recv() {
+                Ok(cmd) => match cmd {
+                    Cmd::Request(text) => c.send_request(&text, false)?,
+                    Cmd::TalkStart if !live && mic.is_none() => {
+                        c.resume();
+                        mic = Some(audio::Mic::open(audio::to_session(tx.clone()))?);
+                        eprintln!("listening... (release the talk shortcut to send)");
+                    }
+                    Cmd::TalkStart => {}
+                    Cmd::Audio(chunk) => {
+                        if mic.is_some() || live {
+                            c.send_audio(&chunk)?;
+                        }
+                    }
+                    Cmd::TalkEnd => {
+                        if mic.take().is_some() {
+                            c.end_audio(None)?;
+                        }
+                    }
+                    Cmd::Live(on) if on != live => {
+                        live = on;
+                        if on {
+                            c.start_live(s.live_provider.as_deref(), s.live_speak)?;
+                            mic = Some(audio::Mic::open(audio::to_session(tx.clone()))?);
+                        } else {
+                            mic = None;
+                            c.stop_live()?;
+                        }
+                    }
+                    Cmd::Live(_) => {}
+                    Cmd::Stop => {
+                        mic = None;
+                        if live {
+                            live = false;
+                            c.stop_live()?;
+                        }
+                        c.release_input();
+                    }
+                    Cmd::ClearMemory => {
+                        if let Some(m) = store.as_mut() {
+                            m.clear()?;
+                        }
+                        c.set_memory("")?;
+                        eprintln!("memory cleared");
+                    }
+                    Cmd::Quit => {
+                        drop(mic);
+                        if live {
+                            let _ = c.stop_live();
+                        }
+                        c.release_input();
+                        return Ok(());
+                    }
+                },
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+        c.poll_user()?;
+        if let Some(freefall_client_core::protocol::BrainEvent::Say(say)) = c.pump(Duration::from_millis(40))? {
+            eprintln!("Freefall: {}", say.text);
+        }
+        while let Ok(title) = task_rx.try_recv() {
+            if s.memory
+                && let Some(m) = store.as_mut()
+            {
+                m.record(&title, &memory::iso8601_now())?;
+                c.set_memory(&m.contents.context())?;
+            }
+        }
+        // Frames: about one a second, as the screen changes is up to the capture.
+        if last_frame.elapsed() >= Duration::from_secs(1) {
+            c.capture_once()?;
+            last_frame = Instant::now();
+        }
+    }
+}

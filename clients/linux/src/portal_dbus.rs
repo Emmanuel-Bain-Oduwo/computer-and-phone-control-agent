@@ -546,6 +546,102 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     Ok(())
 }
 
+// ------------------------------------------------------------------ app shortcuts
+
+/// A desktop-app shortcut went down (`pressed`) or up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutEvent {
+    pub id: String,
+    pub pressed: bool,
+}
+
+/// Bind the app's own shortcuts (push to talk: `freefall-talk`, held) through
+/// the GlobalShortcuts portal, and report presses and releases from a thread.
+/// `shortcuts`: (id, description, preferred trigger). Returns the triggers the
+/// compositor bound, which the user may have changed in its settings.
+pub fn start_app_shortcuts(
+    shortcuts: &[(&str, &str, &str)],
+    tx: Sender<ShortcutEvent>,
+) -> Result<Vec<(String, String)>, String> {
+    const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
+    let mut p = Portal::connect()?;
+    let app_id = monitor::app_id(std::env::var("FREEFALL_APP_ID").ok());
+    let registered = p
+        .conn
+        .call_method(
+            Some(DESTINATION),
+            OBJECT,
+            Some("org.freedesktop.host.portal.Registry"),
+            "Register",
+            &(app_id.as_str(), Options::new()),
+        )
+        .map(|_| ())
+        .map_err(e);
+    let session = p.create_session(GS)?;
+    let token = p.token();
+    let mut o = Options::new();
+    o.insert("handle_token", Value::from(token.as_str()));
+    let list: Vec<(&str, HashMap<&str, Value>)> = shortcuts
+        .iter()
+        .map(|(id, desc, trigger)| {
+            let mut props: HashMap<&str, Value> = HashMap::new();
+            props.insert("description", Value::from(*desc));
+            props.insert("preferred_trigger", Value::from(*trigger));
+            (*id, props)
+        })
+        .collect();
+    let results = p
+        .request(GS, "BindShortcuts", &token, &(ObjectPath::from(&session), list, "", o))
+        .map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
+    let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
+    let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
+        .destination(DESTINATION)
+        .map_err(e)?
+        .path(OBJECT)
+        .map_err(e)?
+        .interface(GS)
+        .map_err(e)?
+        .cache_properties(CacheProperties::No)
+        .build()
+        .map_err(e)?;
+    let activated = proxy.receive_signal("Activated").map_err(e)?;
+    let deactivated = proxy.receive_signal("Deactivated").map_err(e)?;
+    let spawn = |name: &str,
+                 signals: zbus::blocking::proxy::SignalIterator<'static>,
+                 pressed: bool,
+                 tx: Sender<ShortcutEvent>,
+                 session: OwnedObjectPath| {
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                for msg in signals {
+                    let Ok((handle, id, _ts, _o)) =
+                        msg.body()
+                            .deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedValue>)>()
+                    else {
+                        continue;
+                    };
+                    if handle == session && tx.send(ShortcutEvent { id, pressed }).is_err() {
+                        return;
+                    }
+                }
+            })
+            .map(|_| ())
+            .map_err(|err| format!("shortcut thread: {err}"))
+    };
+    spawn(
+        "freefall-app-shortcut-down",
+        activated,
+        true,
+        tx.clone(),
+        session.clone(),
+    )?;
+    spawn("freefall-app-shortcut-up", deactivated, false, tx, session.clone())?;
+    // The portal connection and session live as long as the app.
+    std::mem::forget((p, session));
+    Ok(bound)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

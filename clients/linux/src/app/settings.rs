@@ -1,0 +1,410 @@
+//! The Linux app's settings, setup and shortcuts: the Mac app's onboarding,
+//! Settings window and talk shortcut.
+//!
+//! Settings live in `~/.freefall/linux-app.json` (0600). The brain the app
+//! starts reads its own config, `~/.freefall/brain.toml`, never the
+//! `~/.config/freefall/config.toml` another Freefall may use. Keys live in the
+//! desktop keyring ([`super::secrets`]) and reach only that brain.
+
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+
+use serde::{Deserialize, Serialize};
+
+use freefall_client_core::brain::Launch;
+use freefall_client_core::protocol::Mode;
+
+use super::Cmd;
+
+pub const USAGE: &str = "usage: freefall-app [setup] [--mode drive|background|guide|dry-run] [--private APP] \
+[--brain URL] [--no-overlay] [--no-speak] [--no-memory]";
+
+/// The talk shortcut (hold to speak) and the Live toggle, as the Mac's ⌃Space.
+pub const TALK_ID: &str = "freefall-talk";
+pub const TALK_TRIGGER: &str = "CTRL+space";
+pub const LIVE_ID: &str = "freefall-live";
+pub const LIVE_TRIGGER: &str = "CTRL+SHIFT+space";
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    #[serde(with = "mode_str")]
+    pub mode: Mode,
+    /// Private mode: only this app is captured and acted on.
+    pub private_app: Option<String>,
+    pub brain: String,
+    pub speak_replies: bool,
+    pub memory: bool,
+    pub overlay: bool,
+    /// The planner, as the brain names it (`openai-compatible:Model`, `anthropic:...`).
+    pub provider: String,
+    /// The server for `openai-compatible:` models (OVHcloud AI Endpoints and others).
+    pub base_url: Option<String>,
+    /// The environment variable the planner's key is kept under.
+    pub key_env: String,
+    /// Speech to text for push to talk (`openai-compatible:whisper-large-v3-turbo`, `parakeet:v3`).
+    pub stt: String,
+    /// Live mode's realtime model; None for the brain's default.
+    pub live_provider: Option<String>,
+    /// Live mode speaks back.
+    pub live_speak: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            mode: Mode::Guide,
+            private_app: None,
+            brain: freefall_client_core::protocol::DEFAULT_BRAIN_URL.into(),
+            speak_replies: true,
+            memory: true,
+            overlay: true,
+            provider: String::new(),
+            base_url: None,
+            key_env: String::new(),
+            stt: String::new(),
+            live_provider: None,
+            live_speak: true,
+        }
+    }
+}
+
+mod mode_str {
+    use freefall_client_core::protocol::Mode;
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(m: &Mode, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(m.as_str())
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Mode, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(Mode::parse(&s).unwrap_or(Mode::Guide))
+    }
+}
+
+fn dir() -> PathBuf {
+    freefall_client_core::memory::MemoryStore::default_dir().unwrap_or_else(|| PathBuf::from(".freefall"))
+}
+
+pub fn path() -> PathBuf {
+    dir().join("linux-app.json")
+}
+
+pub fn brain_config_path() -> PathBuf {
+    dir().join("brain.toml")
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        std::fs::read_to_string(path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        write_private(&path(), &serde_json::to_string_pretty(self).map_err(|e| e.to_string())?)?;
+        write_private(&brain_config_path(), &self.brain_toml())
+    }
+
+    /// The brain's config: the planner, its server and key variable, speech
+    /// to text. Values are TOML basic strings, escaped.
+    pub fn brain_toml(&self) -> String {
+        let q = |v: &str| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""));
+        let mut out = String::from("# Written by freefall-app setup. Keys are not here: they are in your keyring.\n");
+        if !self.provider.is_empty() {
+            out += &format!("provider = {}\n", q(&self.provider));
+        }
+        if !self.stt.is_empty() {
+            out += &format!("stt = {}\n", q(&self.stt));
+        }
+        if self.provider.starts_with("openai-compatible:") {
+            out += "reasoning_effort = \"none\"\n";
+        }
+        if let Some(url) = &self.base_url {
+            out += &format!("\n[base_urls]\nopenai-compatible = {}\n", q(url));
+        }
+        if !self.key_env.is_empty() && self.provider.starts_with("openai-compatible:") {
+            out += &format!("\n[keys]\nopenai-compatible = {}\n", q(&self.key_env));
+        }
+        out
+    }
+
+    /// The brain's launch: its own config and the keys from the keyring.
+    pub fn launch(&self) -> Launch {
+        let mut launch = Launch {
+            args: vec!["--config".into(), brain_config_path().to_string_lossy().into_owned()],
+            env: Vec::new(),
+        };
+        if !self.key_env.is_empty() && std::env::var_os(&self.key_env).is_none() {
+            match super::secrets::Keyring::connect().and_then(|k| k.get(&self.key_env)) {
+                Ok(Some(key)) => launch.env.push((self.key_env.clone(), key)),
+                Ok(None) => eprintln!("no key saved for {}: run freefall-app setup", self.key_env),
+                Err(err) => eprintln!("{err}"),
+            }
+        }
+        launch
+    }
+}
+
+fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(parent) = path.parent()
+        && !parent.is_dir()
+    {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Apply command-line flags; on an error the settings stay as they were.
+pub fn apply_args(settings: &mut Settings, args: &[String]) -> Result<(), String> {
+    let mut s = settings.clone();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "setup" => {}
+            "--mode" => {
+                s.mode = Mode::parse(&value()?).ok_or("mode is drive, background, guide or dry-run")?;
+            }
+            "--private" => s.private_app = Some(value()?),
+            "--brain" => s.brain = value()?,
+            "--no-overlay" => s.overlay = false,
+            "--no-speak" => s.speak_replies = false,
+            "--no-memory" => s.memory = false,
+            "-h" | "--help" => return Err(String::new()),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    if s.mode == Mode::Background && s.private_app.is_none() {
+        return Err("background mode acts on one app: add --private APP (or use drive mode)".into());
+    }
+    *settings = s;
+    Ok(())
+}
+
+/// The models offered in setup: (label, provider, base URL, key variable, speech to text).
+pub const PRESETS: [(&str, &str, Option<&str>, &str, &str); 6] = [
+    (
+        "DeepSeek V4.1 Flash on OVHcloud AI Endpoints",
+        "openai-compatible:DeepSeek-V4.1-Flash-1017",
+        Some("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"),
+        "OVH_AI_ENDPOINTS_ACCESS_TOKEN",
+        "openai-compatible:whisper-large-v3-turbo",
+    ),
+    (
+        "Claude (Anthropic)",
+        "anthropic:claude-sonnet-5-5",
+        None,
+        "ANTHROPIC_API_KEY",
+        "parakeet:v3",
+    ),
+    (
+        "OpenRouter (any model)",
+        "openrouter:anthropic/claude-haiku-5.5",
+        None,
+        "OPENROUTER_API_KEY",
+        "parakeet:v3",
+    ),
+    (
+        "Google Gemini",
+        "gemini:gemini-3.1-flash-lite",
+        None,
+        "GEMINI_API_KEY",
+        "gemini:gemini-3.1-flash-lite",
+    ),
+    (
+        "DeepSeek",
+        "deepseek:deepseek-flash",
+        None,
+        "DEEPSEEK_API_KEY",
+        "deepseek:asr",
+    ),
+    (
+        "A model on this computer (Ollama, no key)",
+        "ollama:qwen3-vl",
+        None,
+        "",
+        "parakeet:v3",
+    ),
+];
+
+fn ask(q: &str) -> Result<String, String> {
+    use std::io::{BufRead, Write};
+    eprint!("{q}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    Ok(line.trim().to_string())
+}
+
+fn yes(q: &str, default: bool) -> Result<bool, String> {
+    let a = ask(&format!("{q} [{}] ", if default { "Y/n" } else { "y/N" }))?.to_lowercase();
+    Ok(if a.is_empty() { default } else { a.starts_with('y') })
+}
+
+/// The onboarding, in the terminal: model, key (to the keyring), mode, voice.
+pub fn setup(s: &mut Settings) -> Result<(), String> {
+    eprintln!(
+        "Freefall setup. Nothing is sent anywhere until you start the app and accept.\n\nPick the model that sees your screen and plans:"
+    );
+    for (i, p) in PRESETS.iter().enumerate() {
+        eprintln!("  {}. {}", i + 1, p.0);
+    }
+    let pick: usize = ask("Number [1]: ")?.parse().unwrap_or(1);
+    let (_, provider, base, key_env, stt) = PRESETS.get(pick.saturating_sub(1)).copied().unwrap_or(PRESETS[0]);
+    s.provider = provider.into();
+    s.base_url = base.map(str::to_string);
+    s.key_env = key_env.into();
+    s.stt = stt.into();
+    if !key_env.is_empty() {
+        let key = rpassword_like(&format!(
+            "Paste the {key_env} key (hidden, Enter to keep the saved one): "
+        ))?;
+        if !key.is_empty() {
+            super::secrets::Keyring::connect()?.set(key_env, &key)?;
+            eprintln!("Saved in your keyring.");
+        }
+    }
+    eprintln!(
+        "\nModes: guide (explains and points, never clicks), drive (uses your real mouse and keyboard), dry-run (plans only)."
+    );
+    let mode = ask("Mode [drive]: ")?;
+    s.mode = Mode::parse(if mode.is_empty() { "drive" } else { &mode }).ok_or("unknown mode")?;
+    if s.mode == Mode::Background {
+        s.private_app = Some(ask("Which app (for example firefox): ")?);
+    }
+    s.speak_replies = yes("Speak replies out loud?", true)?;
+    s.memory = yes(
+        "Remember your recent tasks and stated preferences (kept in ~/.freefall)?",
+        true,
+    )?;
+    s.overlay = yes("Show the on-screen companion?", true)?;
+    s.save()?;
+    eprintln!(
+        "\nDone. Start Freefall with: freefall-app\nHold {TALK_TRIGGER} to talk; {LIVE_TRIGGER} turns Live mode on and off."
+    );
+    Ok(())
+}
+
+/// Read a line without echo (stty), for keys.
+fn rpassword_like(q: &str) -> Result<String, String> {
+    let quiet = std::process::Command::new("stty")
+        .arg("-echo")
+        .status()
+        .is_ok_and(|s| s.success());
+    let answer = ask(q);
+    if quiet {
+        let _ = std::process::Command::new("stty").arg("echo").status();
+        eprintln!();
+    }
+    answer.map(|a| a.split_whitespace().collect())
+}
+
+/// Bind push to talk and the Live toggle. Wayland: the GlobalShortcuts
+/// portal (KDE, GNOME 48+); X11: a key grab on the root window.
+pub fn bind_shortcuts(_s: &Settings, tx: Sender<Cmd>) -> Result<String, String> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    if wayland {
+        let (stx, srx) = std::sync::mpsc::channel();
+        let bound = crate::portal_dbus::start_app_shortcuts(
+            &[
+                (TALK_ID, "Freefall: push to talk (hold)", TALK_TRIGGER),
+                (LIVE_ID, "Freefall: Live mode on/off", LIVE_TRIGGER),
+            ],
+            stx,
+        )?;
+        forward(srx, tx);
+        let keys: Vec<String> = bound.iter().map(|(id, t)| format!("{id} = {t}")).collect();
+        Ok(format!("shortcuts bound: {}", keys.join(", ")))
+    } else {
+        let (stx, srx) = std::sync::mpsc::channel();
+        super::hotkey::grab_x11(stx)?;
+        forward(srx, tx);
+        Ok(format!(
+            "shortcuts bound: hold {TALK_TRIGGER} to talk, {LIVE_TRIGGER} for Live mode"
+        ))
+    }
+}
+
+fn forward(srx: std::sync::mpsc::Receiver<crate::portal_dbus::ShortcutEvent>, tx: Sender<Cmd>) {
+    std::thread::spawn(move || {
+        let mut live = false;
+        for ev in srx {
+            let cmd = match (ev.id.as_str(), ev.pressed) {
+                (TALK_ID, true) => Cmd::TalkStart,
+                (TALK_ID, false) => Cmd::TalkEnd,
+                (LIVE_ID, true) => {
+                    live = !live;
+                    Cmd::Live(live)
+                }
+                _ => continue,
+            };
+            if tx.send(cmd).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brain_toml_for_ovh_names_the_server_and_key_variable_but_holds_no_key() {
+        let mut s = Settings::default();
+        let (_, provider, base, key_env, stt) = PRESETS[0];
+        s.provider = provider.into();
+        s.base_url = base.map(str::to_string);
+        s.key_env = key_env.into();
+        s.stt = stt.into();
+        let t = s.brain_toml();
+        assert!(
+            t.contains("provider = \"openai-compatible:DeepSeek-V4.1-Flash-1017\""),
+            "{t}"
+        );
+        assert!(
+            t.contains("openai-compatible = \"https://oai.endpoints.kepler.ai.cloud.ovh.net/v1\""),
+            "{t}"
+        );
+        assert!(
+            t.contains("openai-compatible = \"OVH_AI_ENDPOINTS_ACCESS_TOKEN\""),
+            "{t}"
+        );
+        assert!(t.contains("stt = \"openai-compatible:whisper-large-v3-turbo\""), "{t}");
+        s.provider = "x\"y".into();
+        assert!(s.brain_toml().contains("provider = \"x\\\"y\""));
+    }
+
+    #[test]
+    fn arguments_override_settings_and_background_needs_an_app() {
+        let mut s = Settings::default();
+        let a = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        apply_args(&mut s, &a(&["--mode", "drive", "--no-speak"])).unwrap();
+        assert_eq!((s.mode, s.speak_replies), (Mode::Drive, false));
+        assert!(apply_args(&mut s, &a(&["--mode", "background"])).is_err());
+        assert!(apply_args(&mut s, &a(&["--bogus"])).is_err());
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"mode\":\"drive\""), "{json}");
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+    }
+}

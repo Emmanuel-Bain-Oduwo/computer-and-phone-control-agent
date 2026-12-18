@@ -132,6 +132,8 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// Ask the user (the client's confirmer); no answer is a no.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?
