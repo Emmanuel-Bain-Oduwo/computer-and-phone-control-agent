@@ -106,8 +106,28 @@ def yes_no(text: str) -> bool | None:
 def looks_hallucinated(text: str) -> bool:
     """Speech-to-text on unclear audio repeats one sentence over and over
     ("open your email. open your email. ..."): not something a person said."""
-    sentences = [s.strip().lower() for s in re.split(r"[.!?]+", text) if s.strip()]
-    if len(sentences) < 3:
-        return False
-    most = max(sentences.count(s) for s in set(sentences))
-    return most >= 3 and most * 2 >= len(sentences)
+    parts = [s.strip().lower() for s in re.split(r"[.!?,;、。，！？]+", text) if s.strip()]
+    if len(parts) >= 3:
+        most = max(parts.count(s) for s in set(parts))
+        if most >= 3 and most * 2 >= len(parts):
+            return True
+    words = _words(text)
+    # The same word four times in a row ("hello hello hello hello").
+    return any(len(set(words[i : i + 4])) == 1 for i in range(len(words) - 3))
+
+
+# Without the wake word, only request-sized speech counts: a long talk to
+# someone else in the room is not a task.
+FOLLOW_UP_MAX_WORDS = 30
+_SLEEP = ("stop listening", "go to sleep", "that's all", "thats all", "goodbye", "good bye")
+
+
+def is_sleep(text: str) -> bool:
+    """"Stop listening", "go to sleep": end the conversation (the wake word
+    starts a new one)."""
+    t = " ".join(_words(text))
+    return any(p in t for p in _SLEEP) and len(t.split()) <= 6
+
+
+def request_sized(text: str) -> bool:
+    return len(_words(text)) <= FOLLOW_UP_MAX_WORDS

@@ -23,7 +23,7 @@ from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
-from ..audio.wake import addressed, looks_hallucinated, yes_no
+from ..audio.wake import addressed, is_sleep, looks_hallucinated, request_sized, yes_no
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
@@ -704,7 +704,13 @@ class Session:
                         "the task, follow it now; otherwise carry on."
                     )
                     return
-                follow_up = time.monotonic() < getattr(self, "follow_up_until", 0.0)
+                if is_sleep(text):
+                    self.follow_up_until = 0.0
+                    await self.emit("live.transcript", role="user", text=text[:300], final=True)
+                    await self.emit("say", text="Okay. Say Jarvis when you need me.")
+                    self.follow_up_until = 0.0  # the say above must not reopen it
+                    return
+                follow_up = time.monotonic() < getattr(self, "follow_up_until", 0.0) and request_sized(text)
                 request = addressed(text, self.cfg.wake_words, follow_up)
                 # What was heard, so the user sees it (the overlay's "You: ...").
                 await self.emit("live.transcript", role="user", text=text[:300], final=True)

@@ -60,6 +60,8 @@ pub struct Settings {
     pub wake_words: Vec<String>,
     /// Seconds after Freefall speaks in which no wake word is needed.
     pub follow_up_s: f64,
+    /// The language the user speaks (ISO 639-1), for speech to text.
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -86,6 +88,7 @@ impl Default for Settings {
                 "hey computer".into(),
             ],
             follow_up_s: CONVERSATION_S,
+            language: "en".into(),
         }
     }
 }
@@ -142,6 +145,11 @@ impl Settings {
         }
         if !self.stt.is_empty() {
             out += &format!("stt = {}\n", q(&self.stt));
+        }
+        if !self.language.is_empty() {
+            // Speech to text guesses the language of unclear audio wrongly
+            // (Italian, Japanese) unless told which one the user speaks.
+            out += &format!("stt_language = {}\n", q(&self.language));
         }
         if self.provider.starts_with("openai-compatible:") {
             out += "reasoning_effort = \"none\"\n";

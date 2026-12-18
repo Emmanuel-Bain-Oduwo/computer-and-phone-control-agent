@@ -77,3 +77,15 @@ def test_once_woken_the_conversation_needs_no_wake_word():
         "go to the last repo",
         "open the issues",
     ]
+
+
+def test_stop_listening_ends_the_conversation_and_long_talk_needs_the_wake_word():
+    s = _session()
+    _heard(s, "Jarvis, open Brave")
+    _heard(s, "so bro I told Jarvis to open GitHub and it opened the repository but now I am talking to it and it is not responding to me at all which is strange")
+    assert len(s.start.await_args_list) == 1, "a long talk to someone else is not a task"
+    _heard(s, "stop listening")
+    _heard(s, "go to the last repo")
+    assert len(s.start.await_args_list) == 1, "asleep until the wake word"
+    _heard(s, "Jarvis, go to the last repo")
+    assert s.start.await_args.args[0] == "go to the last repo"

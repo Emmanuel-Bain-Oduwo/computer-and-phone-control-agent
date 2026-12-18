@@ -50,3 +50,15 @@ def test_repeated_sentences_are_dropped_as_hallucinations():
     assert looks_hallucinated("Jarvis, open your email. " * 12)
     assert not looks_hallucinated("Jarvis, open Brave. Then go to GitHub.")
     assert not looks_hallucinated("open Brave")
+
+
+def test_comma_echoes_word_loops_sleep_and_long_talk():
+    from freefall.audio.wake import is_sleep, looks_hallucinated, request_sized
+
+    assert looks_hallucinated("I'm sorry, I'm sorry, I'm sorry, I'm sorry, I'm sorry.")
+    assert looks_hallucinated("駅は、駅は、駅は、駅は、駅は、")
+    assert looks_hallucinated("hello hello hello hello")
+    assert not looks_hallucinated("open Brave, then GitHub, then my repositories")
+    assert is_sleep("Stop listening.") and is_sleep("Jarvis, go to sleep") and not is_sleep("open the sleep tracker app")
+    assert request_sized("go to the last repo")
+    assert not request_sized("so bro " * 20)
