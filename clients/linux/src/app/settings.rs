@@ -372,10 +372,9 @@ pub fn setup(s: &mut Settings) -> Result<(), String> {
     s.key_env = key_env.into();
     s.stt = stt.into();
     if provider.starts_with("chatgpt:") {
-        let signed_in = std::process::Command::new("codex")
-            .args(["login", "status"])
-            .output()
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Logged in"));
+        let signed_in = codex_path()
+            .and_then(|codex| std::process::Command::new(codex).args(["login", "status"]).output().ok())
+            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("Logged in"));
         if signed_in {
             eprintln!("Codex is signed in with your ChatGPT account.");
         } else {
@@ -423,6 +422,31 @@ pub fn setup(s: &mut Settings) -> Result<(), String> {
         "\nDone. Start Freefall with: freefall-app\nHands-free: say the wake word, then your request. Or hold {TALK_TRIGGER} to talk; {LIVE_TRIGGER} turns Live mode on and off."
     );
     Ok(())
+}
+
+/// The Codex CLI where it is usually installed (npm under ~/.nvm, ~/.local/bin,
+/// /usr/local/bin...), as the brain looks for it: a terminal opened from the
+/// desktop often has no nvm folder on its PATH.
+pub fn codex_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let mut dirs = vec![
+        home.join(".local/bin"),
+        PathBuf::from("/usr/local/bin"),
+        home.join(".npm-global/bin"),
+        home.join(".bun/bin"),
+        home.join(".volta/bin"),
+        PathBuf::from("/usr/bin"),
+    ];
+    if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+        let mut nvm: Vec<PathBuf> = entries.flatten().map(|e| e.path().join("bin")).collect();
+        nvm.sort();
+        nvm.reverse();
+        dirs.extend(nvm);
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    dirs.into_iter().map(|d| d.join("codex")).find(|p| p.is_file())
 }
 
 /// Read a line without echo (stty), for keys.
