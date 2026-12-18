@@ -113,6 +113,14 @@ pub fn main(args: Vec<String>) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("error: {e}");
+            let log = settings::brain_config_path().with_file_name("brain.log");
+            if let Ok(text) = std::fs::read_to_string(&log) {
+                let tail: Vec<&str> = text.lines().rev().take(15).collect();
+                eprintln!("the brain's last lines ({}):", log.display());
+                for l in tail.into_iter().rev() {
+                    eprintln!("  {l}");
+                }
+            }
             1
         }
     }

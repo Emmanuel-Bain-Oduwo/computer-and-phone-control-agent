@@ -194,6 +194,7 @@ impl Settings {
         let mut launch = Launch {
             args: vec!["--config".into(), brain_config_path().to_string_lossy().into_owned()],
             env: Vec::new(),
+            log: Some(dir().join("brain.log")),
         };
         if !self.key_env.is_empty() && std::env::var_os(&self.key_env).is_none() {
             match super::secrets::Keyring::connect().and_then(|k| k.get(&self.key_env)) {
