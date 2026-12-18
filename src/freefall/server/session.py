@@ -826,6 +826,20 @@ class Session:
                 # Both are ordinary at the talk keys, not protocol errors: a
                 # tap shorter than the mic's start-up sends no PCM, and a
                 # second utterance can end while the first is transcribing.
+                if self.transcription and not self.transcription.done() and d.get("hands_free") is True:
+                    # Hands-free: the user went on talking while the last
+                    # utterance was being transcribed. Queue it behind that one
+                    # instead of dropping it.
+                    pcm, previous = bytes(self.audio), self.transcription
+                    self.drop_audio()
+
+                    async def after(previous=previous, pcm=pcm):
+                        with suppress(BaseException):
+                            await previous
+                        await self.listen(pcm, None, hands_free=True)
+
+                    self.transcription = asyncio.create_task(after())
+                    return
                 if self.transcription and not self.transcription.done():
                     self.drop_audio()  # never prepend it to the next utterance
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
