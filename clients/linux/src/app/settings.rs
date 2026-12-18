@@ -16,7 +16,7 @@ use freefall_client_core::protocol::Mode;
 
 use super::Cmd;
 
-pub const USAGE: &str = "usage: freefall-app [setup] [--mode drive|background|guide|dry-run] [--private APP] \
+pub const USAGE: &str = "usage: freefall-app [setup | install [--no-autostart]] [--mode drive|background|guide|dry-run] [--private APP] \
 [--brain URL] [--no-overlay] [--no-speak] [--no-memory] [--push-to-talk] [--wake jarvis,computer]";
 
 /// The talk shortcut (hold to speak) and the Live toggle, as the Mac's ⌃Space.
@@ -256,7 +256,7 @@ pub fn apply_args(settings: &mut Settings, args: &[String]) -> Result<(), String
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
         match a.as_str() {
-            "setup" => {}
+            "setup" | "install" | "--no-autostart" => {}
             "--mode" => {
                 s.mode = Mode::parse(&value()?).ok_or("mode is drive, background, guide or dry-run")?;
             }
@@ -418,10 +418,67 @@ pub fn setup(s: &mut Settings) -> Result<(), String> {
     )?;
     s.overlay = yes("Show the on-screen companion?", true)?;
     s.save()?;
+    let autostart = yes("Add Freefall to your app menu and start it when you log in?", true)?;
+    match install_desktop(autostart) {
+        Ok(_) => eprintln!("Freefall is in your app menu{}.", if autostart { " and starts at login" } else { "" }),
+        Err(e) => eprintln!("could not add the app menu entry: {e}"),
+    }
     eprintln!(
         "\nDone. Start Freefall with: freefall-app\nHands-free: say the wake word, then your request. Or hold {TALK_TRIGGER} to talk; {LIVE_TRIGGER} turns Live mode on and off."
     );
     Ok(())
+}
+
+/// Freefall's drop, for the app menu (SVG: every desktop scales it).
+pub const ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<path d="M14 14 L79.2 24 A46 46 0 1 1 24 79.2 Z" fill="#F05A28"/>
+<circle cx="56" cy="56" r="12" fill="#F69A7C"/>
+</svg>
+"##;
+
+/// Put Freefall in the app menu (with its icon) and, if asked, start it at
+/// login: ~/.local/share/applications/freefall.desktop, the icon in the hicolor
+/// theme, ~/.config/autostart/freefall.desktop. The window's app id
+/// ("freefall") matches the entry, so the taskbar shows the same icon.
+pub fn install_desktop(autostart: bool) -> Result<Vec<PathBuf>, String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("no HOME")?;
+    let exe = home.join(".local/bin/freefall-app");
+    let exe = if exe.exists() { exe } else { std::env::current_exe().map_err(|e| e.to_string())? };
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+    let icon = data.join("icons/hicolor/scalable/apps/freefall.svg");
+    let entry = data.join("applications/freefall.desktop");
+    let text = format!(
+        "[Desktop Entry]\nType=Application\nName=Freefall\nGenericName=Voice and screen agent\n\
+         Comment=Talk, it clicks: control your computer by voice\nExec=\"{}\"\nIcon=freefall\nTerminal=false\n\
+         Categories=Utility;Accessibility;\nStartupWMClass=freefall\nKeywords=jarvis;voice;agent;assistant;\n",
+        exe.display()
+    );
+    let mut written = Vec::new();
+    for (path, body) in [(&icon, ICON_SVG.to_string()), (&entry, text.clone())] {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        std::fs::write(path, body).map_err(|e| format!("{}: {e}", path.display()))?;
+        written.push(path.clone());
+    }
+    let auto = config.join("autostart/freefall.desktop");
+    if autostart {
+        std::fs::create_dir_all(auto.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(&auto, text).map_err(|e| format!("{}: {e}", auto.display()))?;
+        written.push(auto);
+    } else {
+        let _ = std::fs::remove_file(&auto);
+    }
+    // Let the menu notice the new entry now (KDE: kbuildsycoca; others watch the folder).
+    for refresh in [["kbuildsycoca6", "--noincremental"], ["update-desktop-database", ""]] {
+        let mut c = std::process::Command::new(refresh[0]);
+        if !refresh[1].is_empty() {
+            c.arg(refresh[1]);
+        }
+        let _ = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    }
+    Ok(written)
 }
 
 /// The Codex CLI where it is usually installed (npm under ~/.nvm, ~/.local/bin,

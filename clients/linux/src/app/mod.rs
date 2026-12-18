@@ -102,6 +102,21 @@ pub fn main(args: Vec<String>) -> i32 {
         eprintln!("{e}\n{}", settings::USAGE);
         return 2;
     }
+    if args.iter().any(|a| a == "install") {
+        let autostart = !args.iter().any(|a| a == "--no-autostart");
+        return match settings::install_desktop(autostart) {
+            Ok(paths) => {
+                for p in paths {
+                    eprintln!("wrote {}", p.display());
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
     if args.iter().any(|a| a == "setup") {
         return match settings::setup(&mut s) {
             Ok(()) => 0,

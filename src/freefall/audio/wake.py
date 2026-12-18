@@ -113,7 +113,15 @@ def looks_hallucinated(text: str) -> bool:
             return True
     words = _words(text)
     # The same word four times in a row ("hello hello hello hello").
-    return any(len(set(words[i : i + 4])) == 1 for i in range(len(words) - 3))
+    if any(len(set(words[i : i + 4])) == 1 for i in range(len(words) - 3)):
+        return True
+    # The same three-word phrase three times ("a lot of water that's in the
+    # water ... in the water that's in the water"): unclear audio, looping.
+    # A person repeats themselves inside a longer request ("I only want one
+    # Brave ... I only want one to remain"); a hallucination is mostly loop.
+    grams = [tuple(words[i : i + 3]) for i in range(len(words) - 2)]
+    most = max((grams.count(g) for g in set(grams)), default=0)
+    return most >= 3 and most * 3 >= 0.3 * len(words)
 
 
 # Without the wake word, only request-sized speech counts: a long talk to

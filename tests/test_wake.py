@@ -62,3 +62,13 @@ def test_comma_echoes_word_loops_sleep_and_long_talk():
     assert is_sleep("Stop listening.") and is_sleep("Jarvis, go to sleep") and not is_sleep("open the sleep tracker app")
     assert request_sized("go to the last repo")
     assert not request_sized("so bro " * 45)
+
+
+def test_a_looping_phrase_is_a_hallucination():
+    from freefall.audio.wake import looks_hallucinated
+
+    assert looks_hallucinated(
+        "There's a lot of water that's in the water, and there's a lot of water that's in the water that's in the water."
+    )
+    assert looks_hallucinated("This is a place where you can find a place where you can find a place where you can find")
+    assert not looks_hallucinated("open the repo, then open the issues, then open the pull requests")

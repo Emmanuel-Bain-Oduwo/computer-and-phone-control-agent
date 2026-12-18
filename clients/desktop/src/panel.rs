@@ -197,7 +197,7 @@ impl eframe::App for Panel {
                             .wrap_mode(egui::TextWrapMode::Extend)
                             .fill(if selected { if dark { Color32::from_gray(70) } else { Color32::WHITE } } else { Color32::TRANSPARENT })
                             .corner_radius(CornerRadius::same(9))
-                            .min_size(Vec2::new(col.available_width(), 34.0));
+                            .min_size(Vec2::new((col.available_width() - 4.0).max(40.0), 34.0));
                         if col.add(button).clicked() && !selected {
                             self.model.mode = mode;
                             self.send(Action::SetMode(mode));
@@ -334,9 +334,40 @@ impl eframe::App for Panel {
 
 /// Run the panel window on this thread (the main thread: the windowing
 /// system needs it) until it is closed.
+/// Freefall's drop as a 128 px window and taskbar icon (drawn, no file).
+pub fn icon() -> egui::IconData {
+    let n = 128usize;
+    let mut rgba = vec![0u8; n * n * 4];
+    let (cx, cy, r) = (70.0f32, 70.0f32, 46.0f32);
+    let inside_tail = |x: f32, y: f32| {
+        // The triangle from the top-left point to the disc.
+        let (ax, ay, bx, by, qx, qy) = (14.0f32, 14.0f32, cx + r * 0.2, cy - r, cx - r, cy + r * 0.2);
+        let e = |px: f32, py: f32, qx2: f32, qy2: f32, x: f32, y: f32| (qx2 - px) * (y - py) - (qy2 - py) * (x - px);
+        let s1 = e(ax, ay, bx, by, x, y);
+        let s2 = e(bx, by, qx, qy, x, y);
+        let s3 = e(qx, qy, ax, ay, x, y);
+        (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0)
+    };
+    for y in 0..n {
+        for x in 0..n {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+            let cov = ((r + 0.5 - d).clamp(0.0, 1.0)).max(if inside_tail(fx, fy) { 1.0 } else { 0.0 });
+            if cov > 0.0 {
+                let shine = ((fx - (cx - 14.0)).powi(2) + (fy - (cy - 14.0)).powi(2)).sqrt() < 12.0;
+                let (r8, g8, b8) = if shine { (0xF6, 0x9A, 0x7C) } else { (0xF0, 0x5A, 0x28) };
+                let i = (y * n + x) * 4;
+                rgba[i..i + 4].copy_from_slice(&[r8, g8, b8, (cov * 255.0) as u8]);
+            }
+        }
+    }
+    egui::IconData { rgba, width: n as u32, height: n as u32 }
+}
+
 pub fn run(panel: Panel, title: &str) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(std::sync::Arc::new(icon()))
             .with_title(title)
             .with_app_id("freefall")
             .with_inner_size([460.0, 640.0])
