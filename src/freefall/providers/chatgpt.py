@@ -194,8 +194,26 @@ def ownership_issue() -> str | None:
     return None
 
 
+def _private_group(gid: int) -> bool:
+    """This user's own group (Linux "user private groups": Ubuntu, Fedora...):
+    named like the user, nobody else in it. Group-writable files there are as
+    safe as the user's own (npm installs Codex 0775 under ~/.nvm)."""
+    try:
+        import grp
+        import pwd
+
+        if gid != os.getgid():
+            return False
+        g = grp.getgrgid(gid)
+        user = pwd.getpwuid(os.getuid()).pw_name
+        return g.gr_name == user and not [m for m in g.gr_mem if m != user]
+    except (ImportError, KeyError, OSError):
+        return False
+
+
 def _safe_owner(path: Path) -> bool:
-    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    """Owned by root or this user, not writable by others (or by a group that
+    is not wheel/admin or this user's own private group)."""
     if ownership_issue():
         return False
     try:
@@ -204,7 +222,7 @@ def _safe_owner(path: Path) -> bool:
         return False
     if st.st_uid not in (0, os.getuid()) or st.st_mode & 0o002:
         return False
-    return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS
+    return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS or _private_group(st.st_gid)
 
 
 def trusted_executable(path: str | Path) -> str | None:
@@ -577,7 +595,9 @@ class CodexClient:
             timeout=30,
         )
         await self.t.send({"method": "initialized"})
-        acct = await self.request("account/read", {}, timeout=30)
+        # Newer Codex CLIs (0.17x) report the account only when the request
+        # names refreshToken; without it `account` is null while signed in.
+        acct = await self.request("account/read", {"refreshToken": False}, timeout=30)
         self.account = acct.get("account") if isinstance(acct, dict) else None
 
     async def _read_loop(self) -> None:

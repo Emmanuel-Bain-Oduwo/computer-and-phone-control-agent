@@ -154,6 +154,11 @@ impl Settings {
         if self.provider.starts_with("openai-compatible:") {
             out += "reasoning_effort = \"none\"\n";
         }
+        if self.provider.starts_with("chatgpt:") {
+            // The planner runs through the Codex CLI on the ChatGPT plan: the
+            // lightest reasoning is the fastest for clicking.
+            out += "codex_effort = \"low\"\n";
+        }
         if !self.wake_words.is_empty() {
             let words: Vec<String> = self.wake_words.iter().map(|w| q(w)).collect();
             out += &format!("wake_words = [{}]\n", words.join(", "));
@@ -172,10 +177,13 @@ impl Settings {
             "log_sessions = true\nruns_dir = {}\n",
             q(&data.join("runs").to_string_lossy())
         );
-        if let Some(url) = &self.base_url {
+        // The OpenAI-compatible server (OVH) may serve the planner, speech to
+        // text, or both.
+        let compatible = self.provider.starts_with("openai-compatible:") || self.stt.starts_with("openai-compatible:");
+        if let Some(url) = self.base_url.as_ref().filter(|_| compatible) {
             out += &format!("\n[base_urls]\nopenai-compatible = {}\n", q(url));
         }
-        if !self.key_env.is_empty() && self.provider.starts_with("openai-compatible:") {
+        if !self.key_env.is_empty() && compatible {
             out += &format!("\n[keys]\nopenai-compatible = {}\n", q(&self.key_env));
         }
         out
@@ -273,7 +281,16 @@ pub fn apply_args(settings: &mut Settings, args: &[String]) -> Result<(), String
 }
 
 /// The models offered in setup: (label, provider, base URL, key variable, speech to text).
-pub const PRESETS: [(&str, &str, Option<&str>, &str, &str); 6] = [
+pub const PRESETS: [(&str, &str, Option<&str>, &str, &str); 7] = [
+    (
+        "GPT-6.1 Terra on your ChatGPT plan (the computer-use model Skydive uses; signs in with Codex)",
+        "chatgpt:gpt-6.1-terra",
+        // Speech to text stays on OVH Whisper: the ChatGPT plan has no
+        // transcription service other apps can use.
+        Some("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"),
+        "OVH_AI_ENDPOINTS_ACCESS_TOKEN",
+        "openai-compatible:whisper-large-v3-turbo",
+    ),
     (
         "DeepSeek V4.1 Flash on OVHcloud AI Endpoints",
         "openai-compatible:DeepSeek-V4.1-Flash-1017",
@@ -349,6 +366,20 @@ pub fn setup(s: &mut Settings) -> Result<(), String> {
     s.base_url = base.map(str::to_string);
     s.key_env = key_env.into();
     s.stt = stt.into();
+    if provider.starts_with("chatgpt:") {
+        let signed_in = std::process::Command::new("codex")
+            .args(["login", "status"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Logged in"));
+        if signed_in {
+            eprintln!("Codex is signed in with your ChatGPT account.");
+        } else {
+            eprintln!(
+                "Codex is not signed in: run `codex login` and choose Sign in with ChatGPT, then start Freefall."
+            );
+        }
+        eprintln!("Speech to text still needs your OVH key (the ChatGPT plan has no transcription for other apps).");
+    }
     if !key_env.is_empty() {
         let key = rpassword_like(&format!(
             "Paste the {key_env} key (hidden, Enter to keep the saved one): "
@@ -456,7 +487,7 @@ mod tests {
     #[test]
     fn brain_toml_for_ovh_names_the_server_and_key_variable_but_holds_no_key() {
         let mut s = Settings::default();
-        let (_, provider, base, key_env, stt) = PRESETS[0];
+        let (_, provider, base, key_env, stt) = PRESETS[1];
         s.provider = provider.into();
         s.base_url = base.map(str::to_string);
         s.key_env = key_env.into();
@@ -477,6 +508,28 @@ mod tests {
         assert!(t.contains("stt = \"openai-compatible:whisper-large-v3-turbo\""), "{t}");
         s.provider = "x\"y".into();
         assert!(s.brain_toml().contains("provider = \"x\\\"y\""));
+    }
+
+    #[test]
+    fn chatgpt_plan_preset_plans_through_codex_and_hears_through_ovh() {
+        let mut s = Settings::default();
+        let (_, provider, base, key_env, stt) = PRESETS[0];
+        s.provider = provider.into();
+        s.base_url = base.map(str::to_string);
+        s.key_env = key_env.into();
+        s.stt = stt.into();
+        let t = s.brain_toml();
+        assert!(t.contains("provider = \"chatgpt:gpt-6.1-terra\""), "{t}");
+        assert!(t.contains("codex_effort = \"low\""), "{t}");
+        assert!(!t.contains("reasoning_effort"), "{t}");
+        assert!(
+            t.contains("openai-compatible = \"https://oai.endpoints.kepler.ai.cloud.ovh.net/v1\""),
+            "{t}"
+        );
+        assert!(
+            t.contains("openai-compatible = \"OVH_AI_ENDPOINTS_ACCESS_TOKEN\""),
+            "{t}"
+        );
     }
 
     #[test]
