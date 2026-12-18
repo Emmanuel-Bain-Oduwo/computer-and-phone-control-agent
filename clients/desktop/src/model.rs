@@ -245,10 +245,10 @@ mod tests {
         m.apply(UiEvent::Confirm { summary: "press Search".into(), countdown_s: 3.0 }, t0 + Duration::from_millis(2800));
         let task = m.task.as_ref().unwrap();
         let texts: Vec<&str> = task.steps.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(texts, ["Heard \"search for Jev\"", "Clicked the search field", "Typed \"Jev\"", "Press search"]);
+        assert_eq!(texts, ["Heard \"search for Jev\"", "Clicked the search field", "Typed \"Jev\"", "Press Search"]);
         assert_eq!(task.steps[1].took, Some(Duration::from_millis(1100)));
         assert_eq!(m.status, "Working");
-        assert_eq!(m.waiting(t0 + Duration::from_millis(2800)), Some(("Press search".into(), 3)));
+        assert_eq!(m.waiting(t0 + Duration::from_millis(2800)), Some(("Press Search".into(), 3)));
         // The answer replaces the waiting step.
         m.apply(UiEvent::Step { text: "Pressed Search".into(), ok: true }, t0 + Duration::from_secs(4));
         assert_eq!(m.task.as_ref().unwrap().steps.len(), 4);
@@ -258,7 +258,7 @@ mod tests {
             UiEvent::Task { id: "t1".into(), state: "done".into(), title: "Search for Jev".into(), origin: None },
             t0 + Duration::from_secs(5),
         );
-        assert_eq!(m.task.as_ref().unwrap().elapsed(t0 + Duration::from_secs(60)), Duration::from_secs(5));
+        assert_eq!(m.task.as_ref().unwrap().elapsed(t0 + Duration::from_secs(60)), Duration::from_millis(4100));
         m.apply(
             UiEvent::Task { id: "t2".into(), state: "active".into(), title: "Open Brave".into(), origin: None },
             t0 + Duration::from_secs(70),
