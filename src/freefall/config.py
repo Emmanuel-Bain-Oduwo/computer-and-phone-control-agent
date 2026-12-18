@@ -261,6 +261,10 @@ class Config:
     # after Freefall last spoke (audio/wake.py).
     wake_words: list[str] = field(default_factory=lambda: ["jarvis", "freefall", "free fall", "hey computer"])
     follow_up_s: float = 30.0
+    # Words speech-to-text should expect (the wake word, app names): sent as
+    # the transcription prompt, so "Jarvis, open Brave" is not heard as
+    # "Narvis, open brain". Empty: none.
+    stt_prompt: str = ""
     # Long memory (server/session.py): how many earlier tasks a follow-up
     # sees, how long they count (0 = for the whole session), how many of each
     # task's steps are kept with it, and whether they are kept on disk

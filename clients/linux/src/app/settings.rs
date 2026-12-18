@@ -138,6 +138,7 @@ impl Settings {
         if !self.wake_words.is_empty() {
             let words: Vec<String> = self.wake_words.iter().map(|w| q(w)).collect();
             out += &format!("wake_words = [{}]\n", words.join(", "));
+            out += &format!("stt_prompt = {}\n", q(&stt_prompt(&self.wake_words)));
         }
         out += &format!("follow_up_s = {:.1}\n", self.follow_up_s.clamp(0.0, 600.0));
         // Long memory: earlier tasks with their steps, for the whole session and
@@ -176,6 +177,21 @@ impl Settings {
         }
         launch
     }
+}
+
+/// Words speech to text should expect: the wake word and common requests, so
+/// "Jarvis, open Brave" is not heard as "Narvis, open brain".
+pub fn stt_prompt(wake_words: &[String]) -> String {
+    let wake = wake_words.first().map(String::as_str).unwrap_or("jarvis");
+    let mut w = wake.chars();
+    let wake: String = w
+        .next()
+        .map(|c| c.to_uppercase().chain(w).collect())
+        .unwrap_or_default();
+    format!(
+        "{wake}, open Brave. {wake}, open Firefox. {wake}, open my email. {wake}, scroll down. \
+         {wake}, go to GitHub. {wake}, stop. Freefall."
+    )
 }
 
 fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {

@@ -19,6 +19,8 @@ means the service detects it.
 
 from __future__ import annotations
 
+import asyncio
+
 import base64
 import io
 import ipaddress
@@ -121,7 +123,10 @@ KEYLESS_VENDORS = {"openai-compatible"}
 
 
 class OpenAITranscription:
-    def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai", language: str = ""):
+    def __init__(
+        self, model: str, api_key: str | None, base_url: str, vendor: str = "openai", language: str = "", prompt: str = ""
+    ):
+        self.prompt = prompt.strip()[:400]
         self.model = model
         self.vendor = vendor
         self.name = f"{vendor}:{model}"
@@ -135,6 +140,8 @@ class OpenAITranscription:
         data = {"model": self.model, "response_format": "json"}
         if self.language:
             data["language"] = self.language
+        if self.prompt:
+            data["prompt"] = self.prompt
         return data
 
     @property
@@ -147,13 +154,22 @@ class OpenAITranscription:
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
-        resp = await client(self.base_url).post(
-            f"{self.base_url}/audio/transcriptions",
-            headers={"authorization": f"Bearer {self._key}"} if self._key else {},
-            data=data,
-            files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
-            timeout=httpx.Timeout(30.0),
-        )
+        wav = pcm_to_wav(pcm, rate)
+        for attempt in (1, 2):
+            try:
+                resp = await client(self.base_url).post(
+                    f"{self.base_url}/audio/transcriptions",
+                    headers={"authorization": f"Bearer {self._key}"} if self._key else {},
+                    data=data,
+                    files={"file": ("audio.wav", wav, "audio/wav")},
+                    timeout=httpx.Timeout(30.0),
+                )
+                break
+            except (httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError):
+                # A dropped connection on a slow network: once more, then give up.
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(0.4)
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
@@ -426,7 +442,9 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
     if vendor in {"openai", "groq", "openai-compatible"}:
-        return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
+        return OpenAITranscription(
+            model, config.api_key(vendor), config.base_url(vendor), vendor, language, getattr(config, "stt_prompt", "")
+        )
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
     if is_local(spec):

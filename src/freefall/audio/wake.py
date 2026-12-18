@@ -28,6 +28,26 @@ def _words(text: str) -> list[str]:
     return _WORD.findall(text.lower())
 
 
+def _close(a: str, b: str) -> bool:
+    """Equal, or one letter off for words of 5+ letters ("narvis", "jervis",
+    "jarvs" for "jarvis"): speech-to-text often slips on names."""
+    if a == b:
+        return True
+    if min(len(a), len(b)) < 5 or abs(len(a) - len(b)) > 1:
+        return False
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb))
+        prev = cur
+    return prev[-1] <= 1
+
+
+def _match(words: list[str], wake: list[str]) -> bool:
+    return len(words) == len(wake) and all(_close(w, k) for w, k in zip(words, wake))
+
+
 def addressed(text: str, wake_words=DEFAULT_WAKE_WORDS, follow_up: bool = False) -> str | None:
     """The request in `text` when it is for Freefall, "" for the wake word
     alone, None when it is not for Freefall (nothing is started)."""
@@ -42,10 +62,10 @@ def addressed(text: str, wake_words=DEFAULT_WAKE_WORDS, follow_up: bool = False)
             continue
         # At the start, after at most two lead words ("hey", "okay so").
         for start in range(0, min(3, len(words) - n + 1)):
-            if words[start : start + n] == wake_seq and all(w in _LEAD for w in words[:start]):
+            if _match(words[start : start + n], wake_seq) and all(w in _LEAD for w in words[:start]):
                 return _after(raw, start + n)
         # At the end: "open Firefox, Jarvis".
-        if len(words) > n and words[-n:] == wake_seq:
+        if len(words) > n and _match(words[-n:], wake_seq):
             return _before(raw, len(words) - n)
     if follow_up:
         return raw

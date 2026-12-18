@@ -683,6 +683,8 @@ class Session:
             if hands_free:
                 follow_up = time.monotonic() < getattr(self, "follow_up_until", 0.0)
                 request = addressed(text, self.cfg.wake_words, follow_up)
+                # What was heard, so the user sees it (the overlay's "You: ...").
+                await self.emit("live.transcript", role="user", text=text[:300], final=True)
                 if request is None:
                     return  # not for Freefall: nothing starts, nothing is said
                 if not request:

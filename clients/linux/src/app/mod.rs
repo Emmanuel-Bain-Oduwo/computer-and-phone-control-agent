@@ -106,6 +106,13 @@ pub fn main(args: Vec<String>) -> i32 {
 fn run(s: Settings) -> Result<(), String> {
     // The brain: ours, with a fresh owner token, unless one already listens.
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // The brain's config follows this app's version (new settings such as the
+    // speech hint apply without running setup again).
+    if !s.provider.is_empty()
+        && let Err(e) = s.save()
+    {
+        eprintln!("could not refresh the brain settings: {e}");
+    }
     let ensured = brain::ensure(&s.brain, brain::linux_python(&exe), brain::START_WAIT, &s.launch())
         .map_err(|e| format!("{e}\n{}", brain::START_HINT))?;
     let _brain = ensured.started; // stops the brain when the app exits
@@ -122,7 +129,6 @@ fn run(s: Settings) -> Result<(), String> {
         Ok(note) => eprintln!("{note}"),
         Err(e) => eprintln!("push to talk shortcut not bound ({e}); type requests here, or use the tray's Talk item"),
     }
-
 
     let owner_token = ensured.owner_token.or_else(|| owner::from_env(&ensured.url));
     session_loop(&s, &ensured.url, owner_token, tx, rx, ui_tx, ui_fanout)
@@ -215,6 +221,11 @@ fn session_loop(
             && origin.as_deref() == Some("user")
         {
             let _ = remember.send(title.clone());
+        }
+        match &e {
+            UiEvent::Transcript { role, text, .. } if role == "user" => eprintln!("heard: {text}"),
+            UiEvent::Error { code, message } if code != "audio_busy" => eprintln!("problem ({code}): {message}"),
+            _ => {}
         }
         if let Some(f) = &fan {
             let _ = f.send(e.clone());

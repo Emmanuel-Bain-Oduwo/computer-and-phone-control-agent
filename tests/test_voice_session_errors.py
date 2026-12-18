@@ -33,7 +33,9 @@ def session():
 )
 def test_transcription_failure_and_retry(session, monkeypatch, failure, reason):
     session.start = AsyncMock()
-    replies = iter([failure, 200])
+    # A dropped connection is tried once more before it is reported.
+    retried = isinstance(failure, (httpx.ConnectError, httpx.ReadError))
+    replies = iter([failure, failure, 200] if retried else [failure, 200])
 
     def respond(request):
         reply = next(replies)
@@ -99,3 +101,26 @@ def test_error_after_transcription_does_not_blame_speech(session, text, action, 
         asyncio.run(session.listen(SPEECH))
         attempt.assert_awaited_once()
     session.emit.assert_awaited_once_with("error", code="audio", message=message)
+
+
+def test_one_dropped_connection_is_retried_and_the_prompt_is_sent(session, monkeypatch):
+    session.start = AsyncMock()
+    session.cfg.stt_prompt = "Jarvis, open Brave."
+    sent = []
+    replies = iter([httpx.ConnectError("x"), 200])
+
+    def respond(request):
+        sent.append(request.content)
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return httpx.Response(200, json={"text": "open Brave"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            monkeypatch.setattr(stt, "client", lambda _: client)
+            await session.listen(SPEECH)
+            session.start.assert_awaited_once()
+            assert b"Jarvis, open Brave." in sent[-1]
+
+    asyncio.run(run())
