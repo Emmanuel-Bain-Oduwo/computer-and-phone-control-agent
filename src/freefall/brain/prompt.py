@@ -154,7 +154,9 @@ _OTHER_OPEN_LINES = {
         "taskbar, dock or desktop icons or use the app search for that. ctrl+l focuses the browser address bar, "
         "ctrl+t opens a new tab.\n- Be fast: the screen is watched live, so the next screenshot already shows "
         "what your last line did. Do not write wait over 1000 or inspect just to check a page loaded, and never "
-        "open again what is already open; act on what you see.",
+        "open again what is already open; act on what you see.\n- Finish in the same reply when you can: after the "
+        "line that completes the task (open a page or app, type the text, press the button), write done \"...\" "
+        "right after it, instead of waiting a turn to check. Every extra turn costs the user seconds.",
     ),
     "windows": (
         _WINDOWS_SHORTCUTS.splitlines()[0],
