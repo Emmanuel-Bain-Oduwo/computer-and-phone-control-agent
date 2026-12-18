@@ -18,7 +18,7 @@ use freefall_client_core::ui::{Ink, UiEvent};
 use super::settings::Settings;
 
 const BUBBLE_SECS: u64 = 9;
-const TARGET_SECS: u64 = 2;
+const TARGET_SECS: u64 = 4;
 const DONE_SECS: u64 = 3;
 const BLUE: u32 = 0xff42_85ff;
 const AMBER: u32 = 0xfff5_a623;
@@ -413,18 +413,19 @@ fn draw(c: &mut Canvas, s: &Scene, font: Option<&FontVec>, origin: (i32, i32)) {
     }
     let Some(f) = font else { return };
     let (w, h) = (c.w as i32, c.h as i32);
-    // State pill, top center.
-    if let Some((label, color, _)) = &s.label {
-        let text = if s.live {
-            format!("● {label} · Live")
-        } else {
-            format!("● {label}")
-        };
-        let tw = text_width(f, 17.0, &text) as i32 + 28;
-        pill(c, f, (w - tw) / 2, 18, &text, (color & 0x00ff_ffff) | 0xe000_0000);
-    } else if s.live {
-        let tw = text_width(f, 17.0, "● Live") as i32 + 28;
-        pill(c, f, (w - tw) / 2, 18, "● Live", 0xe034_c759);
+    // State pill, top center, with a white dot drawn before the text.
+    let state = match (&s.label, s.live) {
+        (Some((label, color, _)), true) => Some((format!("{label} · Live"), *color)),
+        (Some((label, color, _)), false) => Some((label.clone(), *color)),
+        (None, true) => Some(("Live".to_string(), GREEN)),
+        (None, false) => None,
+    };
+    if let Some((text, color)) = state {
+        let padded = format!("    {text}");
+        let tw = text_width(f, 17.0, &padded) as i32 + 28;
+        let x = (w - tw) / 2;
+        pill(c, f, x, 18, &padded, (color & 0x00ff_ffff) | 0xe000_0000);
+        c.disc(x as f64 + 20.0, 34.0, 5.0, 0xffff_ffff);
     }
     // Confirmation pill, above the bubble.
     let mut bottom = h - 40;

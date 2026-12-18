@@ -6,7 +6,9 @@ pub mod capture;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
+pub mod open;
 pub mod probe;
+pub mod speech;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
@@ -51,9 +53,8 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         ax: Box::new(ax::WinAx::new(background)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
-        // TODO(open): ShellExecuteW launcher; needs a Windows desktop to test.
-        opener: Box::new(freefall_client_core::backend::NoOpener),
-        // TODO(voice): SAPI speaker; needs a Windows desktop to test.
-        speaker: Box::new(freefall_client_core::backend::Silent),
+        // Not run on a real Windows desktop yet: compile-checked only.
+        opener: Box::new(open::WinOpener::new()),
+        speaker: speech::speaker(),
     })
 }

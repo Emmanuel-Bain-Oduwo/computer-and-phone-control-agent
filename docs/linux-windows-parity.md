@@ -23,7 +23,39 @@ The brain (`src/freefall`) is shared and already supports everything below; the 
 | 11 | Esc twice, takeover | CGEvent tap | X11 yes; Wayland stop shortcut only | yes | — |
 | 12 | Background mode (one app, accessibility) | AX | AT-SPI, `--private` | UIA | — (done) |
 
-## Order of work
+## Status (branch `feat/linux-windows-parity`)
+
+| # | Feature | Linux | Windows |
+|---|---|---|---|
+| 1 | Drive mode | done, behind a typed one-time consent | still refused (input fixes not run on real Windows) |
+| 2 | `open` apps / folders / links | done (`.desktop` + gio/gtk-launch/kioclient, xdg-open) | written (Start menu `.lnk`, ShellExecuteW), compile-checked only |
+| 3 | Spoken replies | done (speech-dispatcher) | written (SAPI), compile-checked only |
+| 4 | Confirmations | done (terminal; overlay shows the pill) | done (terminal) |
+| 5 | Memory, tasks, replay | done (same `~/.freefall/memory.json` as the Mac) | core done; no Windows app yet |
+| 6 | One session, many requests | done (`freefall-app`) | core done; no Windows app yet |
+| 7 | Push to talk | done: hold Ctrl+Space (portal on Wayland, grab on X11), pw-record | not started |
+| 8 | Live mode + agent voice | done: Ctrl+Shift+Space or tray, pw-play | not started |
+| 9 | Overlay | done: X11/XWayland click-through window (state, bubble, heard, confirm, target, ink) | not started |
+| 10 | Tray, setup, key storage | done: StatusNotifierItem tray, `freefall-app setup`, Secret Service keyring | not started |
+| 11 | Esc twice, takeover | X11 yes; Wayland stop shortcut | yes |
+| 12 | Background mode | done (AT-SPI) | done (UIA) |
+
+Not done yet: a graphical settings window (setup runs in a terminal), Guide mode's full drawing
+grammar (`draw` capability: pen, marker, cards), the Windows desktop app (tray, overlay, mic),
+and Drive on Windows.
+
+## Run the Linux app
+
+    sudo apt install libpipewire-0.3-dev clang          # once: Wayland screen capture
+    cd clients && cargo build --release -p freefall-linux --features pipewire
+    ./target/release/freefall-app setup                  # model, key (to your keyring), mode, voice
+    ./target/release/freefall-app                        # hold Ctrl+Space to talk
+
+The app starts the brain itself (with `FREEFALL_PYTHON` pointing at a Python that has Freefall installed,
+or a `.venv` above the binary) using `~/.freefall/brain.toml`, never `~/.config/freefall/config.toml`.
+`cargo run -p freefall-linux --example overlay_demo` shows the overlay and tray for a few seconds.
+
+## Original order of work
 
 Phase 1, Linux first (this laptop is KDE Plasma on Wayland), Windows mirrored where the code is shared:
 
