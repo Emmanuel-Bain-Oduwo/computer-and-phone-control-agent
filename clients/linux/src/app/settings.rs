@@ -24,6 +24,9 @@ pub const TALK_ID: &str = "freefall-talk";
 pub const TALK_TRIGGER: &str = "CTRL+space";
 pub const LIVE_ID: &str = "freefall-live";
 pub const LIVE_TRIGGER: &str = "CTRL+SHIFT+space";
+/// After "Jarvis" wakes it, the conversation stays open this long after the
+/// last request or reply: follow-ups need no wake word.
+pub const CONVERSATION_S: f64 = 180.0;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default)]
@@ -82,7 +85,7 @@ impl Default for Settings {
                 "free fall".into(),
                 "hey computer".into(),
             ],
-            follow_up_s: 30.0,
+            follow_up_s: CONVERSATION_S,
         }
     }
 }
@@ -113,10 +116,15 @@ pub fn brain_config_path() -> PathBuf {
 
 impl Settings {
     pub fn load() -> Settings {
-        std::fs::read_to_string(path())
+        let mut s: Settings = std::fs::read_to_string(path())
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // The first versions kept the conversation open for only 30 s.
+        if s.follow_up_s <= 30.0 {
+            s.follow_up_s = CONVERSATION_S;
+        }
+        s
     }
 
     pub fn save(&self) -> Result<(), String> {

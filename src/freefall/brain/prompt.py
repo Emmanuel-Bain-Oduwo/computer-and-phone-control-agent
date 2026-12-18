@@ -151,7 +151,9 @@ _OTHER_OPEN_LINES = {
         '- To open or switch to an app, a folder or a web page ALWAYS write open "Name" (open "Brave", '
         'open "Firefox", open "Downloads", open "https://github.com"): it is instant and exact. Never click '
         "taskbar, dock or desktop icons or use the app search for that. ctrl+l focuses the browser address bar, "
-        "ctrl+t opens a new tab.",
+        "ctrl+t opens a new tab.\n- Be fast: the screen is watched live, so the next screenshot already shows "
+        "what your last line did. Do not write wait over 1000 or inspect just to check a page loaded, and never "
+        "open again what is already open; act on what you see.",
     ),
     "windows": (
         _WINDOWS_SHORTCUTS.splitlines()[0],

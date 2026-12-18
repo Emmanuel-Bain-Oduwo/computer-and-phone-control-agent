@@ -276,8 +276,9 @@ fn session_loop(
         match open_mic() {
             Ok(m) => {
                 eprintln!(
-                    "Hands-free: just talk. Start with \"{}\" (for example \"{}, open Firefox\"); \
-                     for {} s after Freefall answers you can talk without it. \"Stop\" always works.",
+                    "Hands-free: say \"{}\" once to start (for example \"{}, open Brave\"); then just keep \
+                     talking, no wake word needed while the conversation goes on (it closes after {} s of \
+                     quiet). \"Stop\" always works.",
                     s.wake_words.first().map(String::as_str).unwrap_or("Jarvis"),
                     s.wake_words.first().map(String::as_str).unwrap_or("Jarvis"),
                     s.follow_up_s as u64
@@ -417,8 +418,9 @@ fn session_loop(
                 c.set_memory(&m.contents.context())?;
             }
         }
-        // Frames: about one a second, as the screen changes is up to the capture.
-        if last_frame.elapsed() >= Duration::from_secs(1) {
+        // Frames: four a second, so the planner sees what an action did at
+        // once (the brain only plans on frames that changed or are fresh).
+        if last_frame.elapsed() >= Duration::from_millis(250) {
             c.capture_once()?;
             last_frame = Instant::now();
         }

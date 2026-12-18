@@ -65,3 +65,15 @@ def test_after_freefall_asks_a_question_the_answer_needs_no_wake_word_for_minute
     s.follow_up_until = time.monotonic() + 300
     _heard(s, "done, continue")
     s.start.assert_awaited_once()
+
+
+def test_once_woken_the_conversation_needs_no_wake_word():
+    s = _session()
+    _heard(s, "Jarvis, open Brave and go to GitHub")
+    _heard(s, "go to the last repo")
+    _heard(s, "open the issues")
+    assert [c.args[0] for c in s.start.await_args_list] == [
+        "open Brave and go to GitHub",
+        "go to the last repo",
+        "open the issues",
+    ]

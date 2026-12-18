@@ -396,7 +396,7 @@ class Session:
     async def emit(self, kind, **data):
         if kind == "say":
             # Hands-free: the user may answer without the wake word for a while.
-            self.follow_up_until = time.monotonic() + self.cfg.follow_up_s
+            self.follow_up_until = max(getattr(self, "follow_up_until", 0.0), time.monotonic() + self.cfg.follow_up_s)
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -713,6 +713,8 @@ class Session:
                 if not request:
                     await self.emit("say", text="Yes? I'm listening.")
                     return
+                # Talking to Freefall keeps the conversation open.
+                self.follow_up_until = time.monotonic() + self.cfg.follow_up_s
                 text = request
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
@@ -1371,6 +1373,11 @@ class Session:
                         else f"not finished ({result.status})"
                     )
                 self.remember(t, outcome, steps=getattr(b, "confirmed", ()))
+            # Hands-free: a finished task keeps the conversation open, so the
+            # next request needs no wake word ("now open the last repo").
+            self.follow_up_until = max(
+                getattr(self, "follow_up_until", 0.0), time.monotonic() + self.cfg.follow_up_s
+            )
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
