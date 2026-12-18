@@ -25,6 +25,20 @@ const AMBER: u32 = 0xfff5_a623;
 const GREEN: u32 = 0xff34_c759;
 const RED: u32 = 0xffff_3b30;
 const INK: u32 = 0xff42_85ff;
+const ORANGE: u32 = 0xfff0_5a28;
+const PINK: u32 = 0xffe5_484d;
+/// When the overlay started, for the companion's pulse.
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Freefall's drop with its point at (x, y): a disc and a pointed tail.
+fn drop(c: &mut Canvas, x: f64, y: f64, color: u32, alpha: f64) {
+    let a = ((((color >> 24) & 0xff) as f64) * alpha.clamp(0.0, 1.0)) as u32;
+    let col = (a << 24) | (color & 0x00ff_ffff);
+    let (cx, cy, r) = (x + 13.0, y + 13.0, 11.0);
+    c.fill_triangle((x, y), (cx + r * 0.2, cy - r), (cx - r, cy + r * 0.2), col);
+    c.disc(cx, cy, r, col);
+    c.disc(cx - 3.5, cy - 3.5, 3.2, 0x60ff_ffff);
+}
 
 /// Start the overlay on its own thread; UI events arrive on `rx`. Without an
 /// X display (or with the overlay off) the events are simply drained.
@@ -44,9 +58,33 @@ pub fn start(s: &Settings, rx: Receiver<UiEvent>) {
         .expect("overlay thread");
 }
 
-/// What the companion shows now.
+/// The companion's flight: from where it was to where the next action lands.
+#[derive(Clone, Debug)]
+pub struct Flight {
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+    pub started: Instant,
+}
+
+/// How long the companion takes to fly to a target.
+const FLIGHT: Duration = Duration::from_millis(380);
+
+impl Flight {
+    /// Where it is now (ease-out), and how far along (0..=1).
+    pub fn at(&self, now: Instant) -> ((f64, f64), f64) {
+        let t = (now.saturating_duration_since(self.started).as_secs_f64() / FLIGHT.as_secs_f64()).min(1.0);
+        let e = 1.0 - (1.0 - t).powi(3);
+        (
+            (self.from.0 + (self.to.0 - self.from.0) * e, self.from.1 + (self.to.1 - self.from.1) * e),
+            t,
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct Scene {
+    /// The companion's position and flight (global points); None before any target.
+    pub flight: Option<Flight>,
     pub label: Option<(String, u32, Instant)>,
     pub bubble: Option<(String, Instant)>,
     pub heard: Option<(String, Instant)>,
@@ -83,7 +121,9 @@ impl Scene {
                 self.confirm = Some((summary, now + Duration::from_secs_f64(countdown_s.clamp(1.0, 120.0))))
             }
             UiEvent::Target { x, y, label } => {
-                self.target = Some((x, y, label, now + Duration::from_secs(TARGET_SECS)))
+                let from = self.flight.as_ref().map(|f| f.at(now).0).unwrap_or((x, y));
+                self.flight = Some(Flight { from, to: (x, y), started: now });
+                self.target = Some((x, y, label, now + Duration::from_secs(TARGET_SECS)));
             }
             UiEvent::Ink(ink) if ink.shape == "clear" => self.inks.clear(),
             UiEvent::Ink(ink) => {
@@ -130,6 +170,15 @@ impl Scene {
         self.visible_count() != before
     }
 
+    /// True while the companion flies or rings: the overlay redraws often.
+    pub fn animating(&self, now: Instant) -> bool {
+        self.flight.as_ref().is_some_and(|f| f.at(now).1 < 1.0)
+            || self
+                .label
+                .as_ref()
+                .is_some_and(|(l, _, _)| matches!(l.as_str(), "Listening" | "Thinking"))
+    }
+
     fn visible_count(&self) -> usize {
         [
             self.label.is_some(),
@@ -150,7 +199,9 @@ fn run(mut w: x11::Window, rx: Receiver<UiEvent>) {
     let mut scene = Scene::default();
     let mut dirty = true;
     loop {
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        let animating = scene.animating(Instant::now());
+        dirty |= animating;
+        match rx.recv_timeout(Duration::from_millis(if animating { 33 } else { 100 })) {
             Ok(e) => dirty |= scene.apply(e, Instant::now()),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
@@ -285,6 +336,25 @@ impl Canvas {
         }
     }
 
+    pub fn fill_triangle(&mut self, a: (f64, f64), b: (f64, f64), c: (f64, f64), argb: u32) {
+        let (minx, maxx) = (a.0.min(b.0).min(c.0).floor() as i32, a.0.max(b.0).max(c.0).ceil() as i32);
+        let (miny, maxy) = (a.1.min(b.1).min(c.1).floor() as i32, a.1.max(b.1).max(c.1).ceil() as i32);
+        let edge = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
+        let area = edge(a, b, c);
+        if area.abs() < 1e-9 {
+            return;
+        }
+        for y in miny..=maxy {
+            for x in minx..=maxx {
+                let p = (x as f64 + 0.5, y as f64 + 0.5);
+                let (w0, w1, w2) = (edge(b, c, p) / area, edge(c, a, p) / area, edge(a, b, p) / area);
+                if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                    self.blend(x, y, argb, 1.0);
+                }
+            }
+        }
+    }
+
     pub fn stroke_rect(&mut self, x: f64, y: f64, w: f64, h: f64, width: f64, argb: u32) {
         self.line(x, y, x + w, y, width, argb);
         self.line(x + w, y, x + w, y + h, width, argb);
@@ -402,25 +472,80 @@ fn draw(c: &mut Canvas, s: &Scene, font: Option<&FontVec>, origin: (i32, i32)) {
             _ => {}
         }
     }
-    // Where the next action lands.
-    if let Some((x, y, label, _)) = &s.target {
-        let (lx, ly) = to_local(*x, *y);
-        c.ring(lx, ly, 18.0, 4.0, BLUE);
-        c.disc(lx, ly, 5.0, BLUE);
-        if let (Some(f), Some(l)) = (font, label) {
-            pill(c, f, lx as i32 + 26, ly as i32 - 16, l, 0xe042_85ff);
+    // The companion: Freefall's drop, flown to where the next action lands,
+    // in the colour and mark of its state, with its label beside it.
+    let state = s.label.as_ref().map(|(l, _, _)| l.as_str());
+    let now = Instant::now();
+    let resting = (c.w as f64 - 160.0 + origin.0 as f64, c.h as f64 - 260.0 + origin.1 as f64);
+    let shown = state.is_some() || s.target.is_some();
+    if shown {
+        let ((gx, gy), progress) = match &s.flight {
+            Some(fl) => fl.at(now),
+            None => (resting, 1.0),
+        };
+        let (x, y) = to_local(gx, gy);
+        // The trail while it flies: fading dots behind it.
+        if let Some(fl) = &s.flight
+            && progress < 1.0
+        {
+            let (fx, fy) = to_local(fl.from.0, fl.from.1);
+            for i in 1..=10 {
+                let t = i as f64 / 10.0;
+                let a = (30.0 + 150.0 * t) as u32;
+                c.disc(fx + (x - fx) * t, fy + (y - fy) * t, 1.5 + 2.5 * t, (a << 24) | (ORANGE & 0x00ff_ffff));
+            }
+        }
+        let pulse = (now.saturating_duration_since(*START.get_or_init(Instant::now)).as_secs_f64() * 4.0).sin();
+        let color = match state {
+            Some("Paused") | Some("Waiting") | Some("Waiting for you") => AMBER,
+            Some("Error") => PINK,
+            _ => ORANGE,
+        };
+        if state == Some("Listening") {
+            for k in 0..2u32 {
+                let r = 20.0 + (pulse * 0.5 + 0.5) * 6.0 + k as f64 * 8.0;
+                c.ring(x + 13.0, y + 13.0, r, 2.5, ((120 - k * 50) << 24) | (ORANGE & 0x00ff_ffff));
+            }
+        }
+        let alpha = if state == Some("Thinking") { 0.7 + 0.3 * pulse } else { 1.0 };
+        drop(c, x, y, color, alpha);
+        match state {
+            Some("Paused") | Some("Waiting") | Some("Waiting for you") => {
+                c.fill_round_rect(x as i32 + 8, y as i32 + 7, 4, 12, 2, 0xffff_ffff);
+                c.fill_round_rect(x as i32 + 15, y as i32 + 7, 4, 12, 2, 0xffff_ffff);
+            }
+            Some("Error") => {
+                c.fill_round_rect(x as i32 + 11, y as i32 + 6, 4, 10, 2, 0xffff_ffff);
+                c.disc(x + 13.0, y + 20.0, 2.2, 0xffff_ffff);
+            }
+            Some("Done") => {
+                c.line(x + 7.0, y + 13.0, x + 11.0, y + 17.0, 2.6, 0xffff_ffff);
+                c.line(x + 11.0, y + 17.0, x + 18.0, y + 9.0, 2.6, 0xffff_ffff);
+            }
+            _ => {}
+        }
+        // Its label: what it is about to touch, or its state.
+        if let Some(f) = font {
+            let text = s.target.as_ref().and_then(|t| t.2.clone()).or_else(|| state.map(str::to_string));
+            if let Some(text) = text {
+                let tw = text_width(f, 16.0, &text) as i32 + 46;
+                let (px, py) = (x as i32 + 34, y as i32 + 2);
+                c.fill_round_rect(px, py, tw, 30, 15, 0xee1c_1c1e);
+                c.disc(px as f64 + 15.0, py as f64 + 15.0, 4.5, color);
+                draw_text(c, f, 16.0, px as f32 + 26.0, py as f32 + 21.0, &text, 0xffff_ffff);
+            }
         }
     }
     let Some(f) = font else { return };
     let (w, h) = (c.w as i32, c.h as i32);
-    // State pill, top center, with a white dot drawn before the text.
+    // State pill, top center, only when the companion is not on screen.
     let state = match (&s.label, s.live) {
         (Some((label, color, _)), true) => Some((format!("{label} · Live"), *color)),
         (Some((label, color, _)), false) => Some((label.clone(), *color)),
         (None, true) => Some(("Live".to_string(), GREEN)),
         (None, false) => None,
     };
-    if let Some((text, color)) = state {
+    if let Some((text, color)) = state.filter(|_| !shown) {
         let padded = format!("    {text}");
         let tw = text_width(f, 17.0, &padded) as i32 + 28;
         let x = (w - tw) / 2;
