@@ -14,6 +14,7 @@ pub mod overlay;
 pub mod secrets;
 pub mod settings;
 pub mod tray;
+pub mod vad;
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -71,6 +72,9 @@ impl Speaker for AppSpeaker {
     }
     fn flush_voice(&mut self) {
         self.voice.flush();
+    }
+    fn speaking(&self) -> bool {
+        self.replies.as_ref().is_some_and(|r| r.speaking())
     }
 }
 
@@ -234,7 +238,32 @@ fn session_loop(
         c.set_memory(&m.contents.context())?;
     }
 
-    let mut mic: Option<audio::Mic> = None;
+    // The microphone: always on for hands-free listening; otherwise only
+    // while push to talk is held or Live mode is on.
+    let open_mic = || audio::Mic::open(audio::to_session(tx.clone()));
+    let mut mic: Option<audio::Mic> = if s.hands_free {
+        match open_mic() {
+            Ok(m) => {
+                eprintln!(
+                    "Hands-free: just talk. Start with \"{}\" (for example \"{}, open Firefox\"); \
+                     for {} s after Freefall answers you can talk without it. \"Stop\" always works.",
+                    s.wake_words.first().map(String::as_str).unwrap_or("Jarvis"),
+                    s.wake_words.first().map(String::as_str).unwrap_or("Jarvis"),
+                    s.follow_up_s as u64
+                );
+                Some(m)
+            }
+            Err(e) => {
+                eprintln!("hands-free listening is off: no microphone ({e})");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut vad = vad::Vad::default();
+    let mut utterance: Vec<Vec<u8>> = Vec::new();
+    let mut talking = false;
     let mut live = false;
     let mut last_frame = Instant::now() - Duration::from_secs(10);
     loop {
@@ -243,38 +272,78 @@ fn session_loop(
             match rx.try_recv() {
                 Ok(cmd) => match cmd {
                     Cmd::Request(text) => c.send_request(&text, false)?,
-                    Cmd::TalkStart if !live && mic.is_none() => {
+                    Cmd::TalkStart if !live && !talking => {
                         c.resume();
-                        mic = Some(audio::Mic::open(audio::to_session(tx.clone()))?);
+                        talking = true;
+                        vad.reset();
+                        utterance.clear();
+                        if mic.is_none() {
+                            mic = Some(open_mic()?);
+                        }
                         eprintln!("listening... (release the talk shortcut to send)");
                     }
                     Cmd::TalkStart => {}
                     Cmd::Audio(chunk) => {
-                        if mic.is_some() || live {
+                        if live || talking {
                             c.send_audio(&chunk)?;
+                        } else if s.hands_free {
+                            if c.speaking() {
+                                // Never take Freefall's own voice for a request.
+                                vad.reset();
+                                utterance.clear();
+                                continue;
+                            }
+                            match vad.push(chunk) {
+                                vad::Step::Quiet => {}
+                                vad::Step::Start(chunks) => utterance = chunks,
+                                vad::Step::Continue(chunk) => utterance.push(chunk),
+                                vad::Step::Discard => utterance.clear(),
+                                vad::Step::End => {
+                                    // Only now does any audio leave the app.
+                                    for chunk in utterance.drain(..) {
+                                        c.send_audio(&chunk)?;
+                                    }
+                                    c.end_utterance()?;
+                                }
+                            }
                         }
                     }
                     Cmd::TalkEnd => {
-                        if mic.take().is_some() {
+                        if talking {
+                            talking = false;
                             c.end_audio(None)?;
+                            if !s.hands_free {
+                                mic = None;
+                            }
                         }
                     }
                     Cmd::Live(on) if on != live => {
                         live = on;
+                        vad.reset();
+                        utterance.clear();
                         if on {
                             c.start_live(s.live_provider.as_deref(), s.live_speak)?;
-                            mic = Some(audio::Mic::open(audio::to_session(tx.clone()))?);
+                            if mic.is_none() {
+                                mic = Some(open_mic()?);
+                            }
                         } else {
-                            mic = None;
                             c.stop_live()?;
+                            if !s.hands_free {
+                                mic = None;
+                            }
                         }
                     }
                     Cmd::Live(_) => {}
                     Cmd::Stop => {
-                        mic = None;
+                        talking = false;
+                        vad.reset();
+                        utterance.clear();
                         if live {
                             live = false;
                             c.stop_live()?;
+                        }
+                        if !s.hands_free {
+                            mic = None;
                         }
                         c.release_input();
                     }

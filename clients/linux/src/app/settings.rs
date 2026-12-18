@@ -17,7 +17,7 @@ use freefall_client_core::protocol::Mode;
 use super::Cmd;
 
 pub const USAGE: &str = "usage: freefall-app [setup] [--mode drive|background|guide|dry-run] [--private APP] \
-[--brain URL] [--no-overlay] [--no-speak] [--no-memory]";
+[--brain URL] [--no-overlay] [--no-speak] [--no-memory] [--push-to-talk] [--wake jarvis,computer]";
 
 /// The talk shortcut (hold to speak) and the Live toggle, as the Mac's ⌃Space.
 pub const TALK_ID: &str = "freefall-talk";
@@ -48,6 +48,13 @@ pub struct Settings {
     pub live_provider: Option<String>,
     /// Live mode speaks back.
     pub live_speak: bool,
+    /// Hands-free: the microphone stays on and Freefall acts when called by
+    /// a wake word. Off: hold the talk shortcut instead.
+    pub hands_free: bool,
+    /// The names that wake Freefall ("Jarvis, open Firefox").
+    pub wake_words: Vec<String>,
+    /// Seconds after Freefall speaks in which no wake word is needed.
+    pub follow_up_s: f64,
 }
 
 impl Default for Settings {
@@ -65,6 +72,14 @@ impl Default for Settings {
             stt: String::new(),
             live_provider: None,
             live_speak: true,
+            hands_free: true,
+            wake_words: vec![
+                "jarvis".into(),
+                "freefall".into(),
+                "free fall".into(),
+                "hey computer".into(),
+            ],
+            follow_up_s: 30.0,
         }
     }
 }
@@ -120,6 +135,11 @@ impl Settings {
         if self.provider.starts_with("openai-compatible:") {
             out += "reasoning_effort = \"none\"\n";
         }
+        if !self.wake_words.is_empty() {
+            let words: Vec<String> = self.wake_words.iter().map(|w| q(w)).collect();
+            out += &format!("wake_words = [{}]\n", words.join(", "));
+        }
+        out += &format!("follow_up_s = {:.1}\n", self.follow_up_s.clamp(0.0, 600.0));
         if let Some(url) = &self.base_url {
             out += &format!("\n[base_urls]\nopenai-compatible = {}\n", q(url));
         }
@@ -187,6 +207,14 @@ pub fn apply_args(settings: &mut Settings, args: &[String]) -> Result<(), String
             "--no-overlay" => s.overlay = false,
             "--no-speak" => s.speak_replies = false,
             "--no-memory" => s.memory = false,
+            "--push-to-talk" => s.hands_free = false,
+            "--wake" => {
+                s.wake_words = value()?
+                    .split(',')
+                    .map(|w| w.trim().to_lowercase())
+                    .filter(|w| !w.is_empty())
+                    .collect()
+            }
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument {other}")),
         }
@@ -292,6 +320,16 @@ pub fn setup(s: &mut Settings) -> Result<(), String> {
     if s.mode == Mode::Background {
         s.private_app = Some(ask("Which app (for example firefox): ")?);
     }
+    s.hands_free = yes(
+        "Hands-free: keep the microphone on and act when you say the wake word?",
+        true,
+    )?;
+    if s.hands_free {
+        let w = ask("Wake word [jarvis]: ")?.to_lowercase();
+        if !w.is_empty() {
+            s.wake_words = vec![w];
+        }
+    }
     s.speak_replies = yes("Speak replies out loud?", true)?;
     s.memory = yes(
         "Remember your recent tasks and stated preferences (kept in ~/.freefall)?",
@@ -300,7 +338,7 @@ pub fn setup(s: &mut Settings) -> Result<(), String> {
     s.overlay = yes("Show the on-screen companion?", true)?;
     s.save()?;
     eprintln!(
-        "\nDone. Start Freefall with: freefall-app\nHold {TALK_TRIGGER} to talk; {LIVE_TRIGGER} turns Live mode on and off."
+        "\nDone. Start Freefall with: freefall-app\nHands-free: say the wake word, then your request. Or hold {TALK_TRIGGER} to talk; {LIVE_TRIGGER} turns Live mode on and off."
     );
     Ok(())
 }

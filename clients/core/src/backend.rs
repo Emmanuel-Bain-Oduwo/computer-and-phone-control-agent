@@ -116,6 +116,11 @@ pub trait Speaker {
     fn play_voice(&mut self, _pcm: &[u8]) {}
     /// Live mode stopped or the user talked over it: drop what is queued.
     fn flush_voice(&mut self) {}
+    /// True while a reply is being spoken, so hands-free listening does not
+    /// take Freefall's own voice for a request.
+    fn speaking(&self) -> bool {
+        false
+    }
 }
 
 /// No voice: replies are only printed.

@@ -362,6 +362,18 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_AUDIO_END, &data)
     }
 
+    /// One utterance from the hands-free (always-on) microphone has ended:
+    /// the brain starts a task only after a wake word ("Jarvis, ...") or in
+    /// the follow-up window after it last spoke.
+    pub fn end_utterance(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({ "hands_free": true }))
+    }
+
+    /// True while Freefall speaks a reply (hands-free listening pauses).
+    pub fn speaking(&self) -> bool {
+        self.b.speaker.speaking()
+    }
+
     /// Start the always-on voice and screen session. `provider`: None for the
     /// brain's default Live model; `speak`: the brain sends the agent's voice.
     pub fn start_live(&mut self, provider: Option<&str>, speak: bool) -> Result<(), String> {

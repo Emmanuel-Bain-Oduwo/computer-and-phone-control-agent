@@ -1187,3 +1187,13 @@ fn the_desktop_app_session_talks_listens_and_remembers() {
             .any(|e| matches!(e, UiEvent::Activity { interrupted: true, .. }))
     );
 }
+
+#[test]
+fn a_hands_free_utterance_says_so() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    c.send_audio(&[1u8; 1920]).unwrap();
+    brain.expect("media");
+    c.end_utterance().unwrap();
+    assert_eq!(brain.expect("input.audio.end"), json!({"hands_free": true}));
+    assert!(!c.speaking());
+}

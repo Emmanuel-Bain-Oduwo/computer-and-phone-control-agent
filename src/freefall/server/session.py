@@ -22,6 +22,7 @@ from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.wake import addressed
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
@@ -392,6 +393,9 @@ class Session:
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
+        if kind == "say":
+            # Hands-free: the user may answer without the wake word for a while.
+            self.follow_up_until = time.monotonic() + self.cfg.follow_up_s
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -647,7 +651,7 @@ class Session:
         tags dropped, a stop word stops, anything else is the user's task)."""
         await self.listen(b"", transcript=text)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None):
+    async def listen(self, pcm, early=None, transcript: str | None = None, hands_free: bool = False):
         try:
             failure = None
             text = transcript
@@ -664,7 +668,8 @@ class Session:
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
             if not text:
-                await self.emit("error", code="audio", message="No speech heard")
+                if not hands_free:  # an always-on microphone hears noise all day
+                    await self.emit("error", code="audio", message="No speech heard")
                 return
             failure = "Speech recognized. Task did not start."
             if is_stop(text):
@@ -673,6 +678,15 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
+            if hands_free:
+                follow_up = time.monotonic() < getattr(self, "follow_up_until", 0.0)
+                request = addressed(text, self.cfg.wake_words, follow_up)
+                if request is None:
+                    return  # not for Freefall: nothing starts, nothing is said
+                if not request:
+                    await self.emit("say", text="Yes? I'm listening.")
+                    return
+                text = request
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
@@ -788,7 +802,8 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                hands_free = d.get("hands_free") is True
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, hands_free=hands_free))
                 self.audio.clear()
             case "input.text.append":
                 replay = d.get("replay", False)

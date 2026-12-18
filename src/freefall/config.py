@@ -256,6 +256,11 @@ class Config:
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
+    # Hands-free listening (the desktop app's always-on microphone): an
+    # utterance starts a task only after a wake word, or within follow_up_s
+    # after Freefall last spoke (audio/wake.py).
+    wake_words: list[str] = field(default_factory=lambda: ["jarvis", "freefall", "free fall", "hey computer"])
+    follow_up_s: float = 30.0
     partial_every_s: float = 1.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner

@@ -7,6 +7,8 @@
 //! argument, never through a shell.
 
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use freefall_client_core::backend::{Silent, Speaker};
 
@@ -16,14 +18,19 @@ pub fn speaker() -> Box<dyn Speaker> {
     if off || !has_spd_say() {
         return Box::new(Silent);
     }
-    Box::new(SpeechDispatcher)
+    Box::new(SpeechDispatcher::default())
 }
 
 fn has_spd_say() -> bool {
     std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join("spd-say").is_file()))
 }
 
-pub struct SpeechDispatcher;
+/// `playing` counts replies still being spoken: `spd-say -w` lives until its
+/// speech ends (or a later -C cancels it), so hands-free listening can pause.
+#[derive(Default)]
+pub struct SpeechDispatcher {
+    playing: Arc<AtomicUsize>,
+}
 
 impl Speaker for SpeechDispatcher {
     fn say(&mut self, text: &str) {
@@ -32,16 +39,20 @@ impl Speaker for SpeechDispatcher {
             return;
         }
         // -C first: a new reply replaces the old one instead of queueing.
-        run(&["-C"]);
-        run(&["--", &text]);
+        run(&["-C"], None);
+        run(&["-w", "--", &text], Some(self.playing.clone()));
     }
 
     fn stop(&mut self) {
-        run(&["-C"]);
+        run(&["-C"], None);
+    }
+
+    fn speaking(&self) -> bool {
+        self.playing.load(Ordering::SeqCst) > 0
     }
 }
 
-fn run(args: &[&str]) {
+fn run(args: &[&str], playing: Option<Arc<AtomicUsize>>) {
     if let Ok(mut child) = Command::new("spd-say")
         .args(args)
         .stdin(Stdio::null())
@@ -49,8 +60,14 @@ fn run(args: &[&str]) {
         .stderr(Stdio::null())
         .spawn()
     {
+        if let Some(p) = &playing {
+            p.fetch_add(1, Ordering::SeqCst);
+        }
         std::thread::spawn(move || {
             let _ = child.wait();
+            if let Some(p) = playing {
+                p.fetch_sub(1, Ordering::SeqCst);
+            }
         });
     }
 }
