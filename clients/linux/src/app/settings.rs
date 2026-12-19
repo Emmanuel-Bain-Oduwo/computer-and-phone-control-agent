@@ -27,8 +27,12 @@ pub const LIVE_TRIGGER: &str = "CTRL+SHIFT+space";
 /// After "Jarvis" wakes it, the conversation stays open this long after the
 /// last request or reply: follow-ups need no wake word.
 pub const CONVERSATION_S: f64 = 180.0;
-/// Live mode on OpenAI's realtime model: the mini one is several times cheaper.
-pub const OPENAI_LIVE: &str = "openai-realtime:gpt-realtime-2.1-mini";
+/// Live mode on OpenAI's realtime model (the closest to Skydive an API key
+/// gets; `gpt-realtime-2.1-mini` is the cheaper choice).
+pub const OPENAI_LIVE: &str = "openai-realtime:gpt-realtime-2.1";
+/// What finds "the search box" on screen for Live when Live runs on OpenAI:
+/// the cheapest OpenAI vision model, about 1-1.5 s a target.
+pub const OPENAI_GROUNDER: &str = "openai:gpt-6-luna";
 /// The keys Freefall can keep in the keyring (`freefall-app key NAME`).
 pub const KEY_VARIABLES: [&str; 6] = [
     "OPENAI_API_KEY",
@@ -174,6 +178,9 @@ impl Settings {
         }
         if let Some(live) = &self.live_provider {
             out += &format!("live_provider = {}\n", q(live));
+            if live.starts_with("openai") {
+                out += &format!("grounder = {}\n", q(OPENAI_GROUNDER));
+            }
         }
         if self.provider.starts_with("chatgpt:") {
             // The planner runs through the Codex CLI on the ChatGPT plan: the

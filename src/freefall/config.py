@@ -252,6 +252,9 @@ class Config:
     dexter_allow_cleartext: bool = False
 
     # voice
+    # Live mode's spoken voice on OpenAI Realtime (cedar, marin, ash, echo,
+    # ballad, verse, alloy, coral, sage, shimmer).
+    live_voice: str = "cedar"
     stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" keeps the audio on this Mac
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.

@@ -24,6 +24,7 @@ __all__ = [
     "Resolver",
     "match_ax",
     "make_backend",
+    "live_vendor",
     "fallbacks",
     "DEFAULT_LIVE",
 ]
@@ -41,6 +42,11 @@ LIVE_VENDORS = {
     "dashscope": "qwen",
     "fake": "fake",
 }
+
+
+def live_vendor(spec: str | None) -> str | None:
+    """The backend module a Live spec uses ("openai", "gemini"...), or None."""
+    return LIVE_VENDORS.get(split_spec(spec or DEFAULT_LIVE)[0])
 
 
 def make_backend(spec: str | None, config, **kw) -> LiveBackend:

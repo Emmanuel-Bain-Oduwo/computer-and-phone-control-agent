@@ -31,6 +31,92 @@ pub struct Panel {
     pub quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Background needs one app to work in (Linux, Windows): off without one.
     pub background_ok: bool,
+    /// When the window first drew: the intro plays for INTRO seconds.
+    born: Option<Instant>,
+}
+
+/// Length of the opening animation, in seconds.
+const INTRO: f32 = 2.6;
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// A small overshoot, for the drop landing.
+fn ease_back(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + 2.2 * t * t * t + 1.2 * t * t
+}
+
+/// The opening animation: the drop falls in on an arc with a trail, lands
+/// with a bounce and a ripple, then the name and "Just talk." fade in and the
+/// whole card fades away into the panel. A click skips it.
+fn intro(ctx: &egui::Context, t: f32, dark: bool) {
+    let rect = ctx.content_rect();
+    #[allow(deprecated)]
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("intro")));
+    let fade = 1.0 - ease_out((t - (INTRO - 0.5)) / 0.5);
+    let bg = if dark {
+        Color32::from_rgb(0x16, 0x16, 0x19)
+    } else {
+        Color32::from_rgb(0xFA, 0xFA, 0xFB)
+    };
+    p.rect_filled(rect, CornerRadius::ZERO, bg.gamma_multiply(fade));
+    let c = rect.center() - Vec2::new(0.0, 30.0);
+    // 1) the fall: 0.0-0.8 s, from the top left on a curve, with a trail
+    let fall = (t / 0.8).clamp(0.0, 1.0);
+    let at = |u: f32| -> Pos2 {
+        let start = Pos2::new(rect.left() + 40.0, rect.top() - 30.0);
+        let ctrl = Pos2::new(c.x - 30.0, rect.top() + 20.0);
+        let a = start.lerp(ctrl, u);
+        a.lerp(ctrl.lerp(c, u), u)
+    };
+    let u = ease_out(fall);
+    for i in 1..14 {
+        let back = (u - i as f32 * 0.025).max(0.0);
+        let a = (1.0 - i as f32 / 14.0) * 0.35 * fade * (1.0 - ease_out((t - 0.8) / 0.4));
+        p.circle_filled(at(back), 22.0 * (1.0 - i as f32 / 16.0), ORANGE.gamma_multiply(a));
+    }
+    // 2) the landing: bounce in size, then a ripple ring and a soft glow
+    let land = ((t - 0.75) / 0.5).clamp(0.0, 1.0);
+    let r = if t < 0.75 {
+        22.0
+    } else {
+        22.0 + 12.0 * ease_back(land) - 12.0 * land.powi(2) + 12.0 * land
+    };
+    let r = r.min(34.0);
+    if t > 0.75 {
+        for k in 0..2 {
+            let w = ((t - 0.75 - k as f32 * 0.25) / 0.9).clamp(0.0, 1.0);
+            if w > 0.0 && w < 1.0 {
+                p.circle_stroke(
+                    c,
+                    r + 70.0 * ease_out(w),
+                    Stroke::new(3.0 * (1.0 - w), ORANGE.gamma_multiply((1.0 - w) * fade)),
+                );
+            }
+        }
+        p.circle_filled(c, r * 1.9, ORANGE.gamma_multiply(0.10 * fade * land));
+    }
+    drop_icon(&p, at(u), r, ORANGE.gamma_multiply(fade));
+    // 3) the name and line: 1.1-1.6 s
+    let text = ease_out((t - 1.1) / 0.5);
+    let ink = if dark { Color32::WHITE } else { Color32::from_gray(20) };
+    p.text(
+        c + Vec2::new(0.0, 62.0 + 12.0 * (1.0 - text)),
+        egui::Align2::CENTER_CENTER,
+        "Freefall",
+        egui::FontId::proportional(30.0),
+        ink.gamma_multiply(text * fade),
+    );
+    let line = ease_out((t - 1.4) / 0.5);
+    p.text(
+        c + Vec2::new(0.0, 96.0 + 8.0 * (1.0 - line)),
+        egui::Align2::CENTER_CENTER,
+        "Just talk.",
+        egui::FontId::proportional(15.0),
+        ORANGE.gamma_multiply(line * fade),
+    );
 }
 
 impl Panel {
@@ -44,6 +130,7 @@ impl Panel {
             show: Default::default(),
             quit: Default::default(),
             background_ok: true,
+            born: None,
         }
     }
 
@@ -118,7 +205,24 @@ fn clock(d: Duration) -> String {
 }
 
 impl eframe::App for Panel {
-    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        let born = *self.born.get_or_insert_with(Instant::now);
+        self.panel_ui(root, frame);
+        let t = born.elapsed().as_secs_f32();
+        if t < INTRO {
+            if ctx.input(|i| i.pointer.any_click() || i.key_pressed(egui::Key::Escape)) {
+                self.born = Some(Instant::now() - Duration::from_secs_f32(INTRO));
+            } else {
+                intro(&ctx, t, ctx.theme() == egui::Theme::Dark);
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
+impl Panel {
+    fn panel_ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
         let now = Instant::now();
         use std::sync::atomic::Ordering;
@@ -257,13 +361,13 @@ impl eframe::App for Panel {
                                 .corner_radius(CornerRadius::same(9))
                                 .min_size(Vec2::new((col.available_width() - 4.0).max(40.0), 34.0));
                             let enabled = mode != PanelMode::Background || self.background_ok;
-                        let r = col.add_enabled(enabled, button);
-                        let r = if enabled {
-                            r
-                        } else {
-                            r.on_disabled_hover_text("Background works inside one app: choose it in Settings")
-                        };
-                        if r.clicked() && !selected {
+                            let r = col.add_enabled(enabled, button);
+                            let r = if enabled {
+                                r
+                            } else {
+                                r.on_disabled_hover_text("Background works inside one app: choose it in Settings")
+                            };
+                            if r.clicked() && !selected {
                                 self.model.mode = mode;
                                 self.send(Action::SetMode(mode));
                             }

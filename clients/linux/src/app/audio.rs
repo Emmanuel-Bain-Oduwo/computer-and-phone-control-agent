@@ -23,6 +23,7 @@ fn recorders() -> Vec<(&'static str, Vec<String>)> {
         (
             "pw-record",
             vec![
+                "--raw".into(),
                 "--rate".into(),
                 rate.clone(),
                 "--channels".into(),
@@ -64,6 +65,9 @@ fn players() -> Vec<(&'static str, Vec<String>)> {
         (
             "pw-play",
             vec![
+                // Raw PCM on stdin: without --raw pw-play expects a sound
+                // file, rejects "-" and exits, and nothing is heard.
+                "--raw".into(),
                 "--rate".into(),
                 rate.clone(),
                 "--channels".into(),
@@ -152,6 +156,8 @@ impl Drop for Mic {
 #[derive(Default)]
 pub struct VoicePlayer {
     child: Option<(Child, ChildStdin)>,
+    /// When the audio written so far ends (24 kHz PCM16 mono).
+    until: Option<std::time::Instant>,
 }
 
 impl VoicePlayer {
@@ -169,6 +175,9 @@ impl VoicePlayer {
                 Some((child, stdin))
             });
         }
+        let now = std::time::Instant::now();
+        let start = self.until.filter(|u| *u > now).unwrap_or(now);
+        self.until = Some(start + std::time::Duration::from_secs_f64(pcm.len() as f64 / 48_000.0));
         let broken = match self.child.as_mut() {
             Some((_, stdin)) => stdin.write_all(pcm).is_err(),
             None => false,
@@ -178,7 +187,14 @@ impl VoicePlayer {
         }
     }
 
+    /// The voice is still playing (with a short tail for the speaker's echo).
+    pub fn playing(&self) -> bool {
+        self.until
+            .is_some_and(|u| std::time::Instant::now() < u + std::time::Duration::from_millis(400))
+    }
+
     pub fn flush(&mut self) {
+        self.until = None;
         if let Some((mut child, stdin)) = self.child.take() {
             drop(stdin);
             let _ = child.kill();

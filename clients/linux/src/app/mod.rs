@@ -96,7 +96,7 @@ impl Speaker for AppSpeaker {
         self.voice.flush();
     }
     fn speaking(&self) -> bool {
-        self.replies.as_ref().is_some_and(|r| r.speaking())
+        self.voice.playing() || self.replies.as_ref().is_some_and(|r| r.speaking())
     }
 }
 
@@ -470,7 +470,12 @@ fn session_loop(
                     }
                     Cmd::TalkStart => {}
                     Cmd::Audio(chunk) => {
-                        if live || talking {
+                        if live && c.speaking() {
+                            // The microphone hears Freefall's own voice from
+                            // the speakers: send silence so Live does not
+                            // take it for the user and cut itself off.
+                            c.send_audio(&vec![0u8; chunk.len()])?;
+                        } else if live || talking {
                             c.send_audio(&chunk)?;
                         } else if s.hands_free {
                             if c.speaking() {

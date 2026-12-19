@@ -33,16 +33,20 @@ from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
-LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+_COMPUTER = {"win32": "Windows PC", "darwin": "Mac"}.get(sys.platform, "Linux computer")
+_MOD = "cmd" if sys.platform == "darwin" else "ctrl"
+
+LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {_COMPUTER}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    type "text"        press enter         press {_MOD}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
+OPEN_LINE
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
@@ -52,7 +56,25 @@ Tools:
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
+Answer only when the user clearly speaks to you. If what you heard has no clear words (noise, a cough, music, a TV, other people talking to each other, silence), say nothing and call no tool.
+Be fast: one act call with every line the request needs, no checking steps for simple things, never open again what is already on screen. Small talk or a thank-you needs no tool at all.
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+
+OPEN_TEXT = (
+    '    open "App name"    open "https://site.com/page"    open "~/Downloads"\n'
+    '  open starts or brings up an app, a web page or a folder in one step: always use it for "open X", '
+    "go to a website or start an app; never click dock, taskbar or launcher icons for that."
+)
+
+
+def live_prompt(can_open: bool = False, memory: str = "") -> str:
+    """The Live instructions for this client: `open` only where the client
+    opens apps and pages itself; what Freefall remembers about the user last."""
+    text = LIVE_PROMPT.replace("OPEN_LINE", OPEN_TEXT if can_open else "").replace("\n\n- find", "\n- find")
+    if memory.strip():
+        text += "\n\nWhat you know about the user (follow it):\n" + memory.strip()[:2000]
+    return text
+
 
 ACT_LINE_LIMIT = 12
 OUT_RATE = 24_000  # the agent's voice, PCM16 mono, to the client
@@ -316,7 +338,9 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        s = self.s
+        can_open = "open" in getattr(s, "capabilities", ()) and not getattr(s, "local", False)
+        await self.backend.connect(live_prompt(can_open, getattr(s, "memory", "") or ""), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -489,6 +513,8 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+            if ev.final:
+                self._log("live_heard", text=ev.text[-400:])
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
         elif ev.kind == "transcript_out":
@@ -519,12 +545,14 @@ class LiveAgent:
         elif ev.kind == "turn_complete":
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
+                self._log("live_said", text=self.agent_text[-400:])
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+            self._log("live_error", text=ev.text[:300])
 
     async def _barge_in(self) -> None:
         """The user started talking on a full-duplex backend, which sends no
@@ -591,7 +619,18 @@ class LiveAgent:
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
+        self._log("live_tool", tool=ev.name, ms=round((done - t0) * 1000), args=ev.args, result=result)
         await self._reply(ev, result)
+
+    def _log(self, kind: str, **fields: Any) -> None:
+        """One line in the session's run log (~/.freefall/runs), so a slow or
+        failed Live action can be found afterwards."""
+        tel = getattr(self.s, "telemetry", None)
+        if tel is not None:
+            try:
+                tel.event(kind, **json.loads(json.dumps(fields, default=str)))
+            except Exception:
+                pass
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         if ev.call_id:
